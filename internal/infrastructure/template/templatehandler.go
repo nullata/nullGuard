@@ -37,6 +37,7 @@ func InitializeBaseTemplates() {
 		"templates/partials/header.html",
 		"templates/partials/footer.html",
 		"templates/partials/modal.html",
+		"templates/partials/release-notes.html",
 		"templates/partials/tooltip.html",
 	))
 	// cheatsheets/*.html each define a {{define "cheatsheet-<key>"}} block

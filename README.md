@@ -839,6 +839,33 @@ Content-Type: application/json
 
 ---
 
+#### Release Notes
+
+Returns the release notes of the running version as HTML (escaped server-side), as shown in the web UI's release notes modal. For a patch release, the earlier releases of the same minor version are included. `html` is empty when the notes have no section for the running version.
+
+```
+GET /api/v1/release-notes
+```
+
+**Response:**
+
+```json
+{
+  "timestamp": "2025-01-01T12:00:00Z",
+  "status": "success",
+  "message": "Release notes",
+  "data": {
+    "version": "1.6.0",
+    "html": "<h4>Added</h4><ul><li>...</li></ul>",
+    "unseen": false
+  }
+}
+```
+
+`unseen` is only ever `true` for a browser session whose admin hasn't dismissed this version's notes yet; the web UI opens the modal by itself then. Dismissing it calls `POST /api/v1/release-notes/seen`, which is session-only (bearer tokens get `401`).
+
+---
+
 ### Error Responses
 
 On failure, the `status` field will be `"error"` with a descriptive message:

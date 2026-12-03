@@ -1,0 +1,25 @@
+{{define "release-notes"}}
+<div class="modal fade" id="release-notes-modal" tabindex="-1" aria-labelledby="release-notes-title" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="release-notes-title">Release notes</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="release-notes-brand">
+                    <img src="/static/images/logo.png" alt="" class="release-notes-logo">
+                    <span>nullGuard</span>
+                </div>
+                <div class="release-notes-body" id="release-notes-body"></div>
+            </div>
+            <div class="modal-footer release-notes-repo">
+                <a href="https://github.com/nullata/nullguard" target="_blank" rel="noopener noreferrer">
+                    <i class="fa-brands fa-github me-1"></i>github.com/nullata/nullGuard
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+<script src="/static/js/release-notes.js"></script>
+{{end}}

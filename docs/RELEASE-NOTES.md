@@ -1,0 +1,115 @@
+# Release notes
+
+All notable changes to nullGuard are documented here.
+
+## [1.6.0] - Unreleased
+
+Headline: client changes apply to a running server without dropping anyone's tunnel.
+
+### Added
+- **Live peer apply via `wg syncconf`** ([#23](../../issues/23)): with a server's auto-apply toggle on (the existing `autoRestart` flag, now labelled "Auto-apply client changes" in the UI) and the server running, client create/update/delete is pushed to the live interface with `wg syncconf`. Peers are added, updated and removed atomically; existing handshakes, addresses and iptables state are untouched, so other users' tunnels stay up. Previously auto-restart ran a full `wg-quick down`/`up` on every client change, dropping every tunnel on the server. The whole apply runs under the per-interface lock (#14/#18) and re-checks the server row and its running state inside it. It falls back to the full restart when (a) out-of-subnet AllowedIPs change (a client's `exposedLans` added/removed — those need kernel routes only `wg-quick` manages), (b) the live peer state can't be read, or (c) `wg syncconf` itself fails ([#27](../../issues/27)). With auto-apply off, or the server stopped, changes take effect at the next restart as before.
+- **Release notes in the web UI** ([#30](../../issues/30)): after an upgrade, each admin sees the new version's notes once in a modal; the **Release notes** link in the footer reopens them any time. The notes ship in the image (`docs/RELEASE-NOTES.md`). Backed by `GET /api/v1/release-notes` and the session-only `POST /api/v1/release-notes/seen`.
+
+### Changed
+- **API behaviour of `create-client`, `update-client` and `delete-client`** (status codes and response shape unchanged):
+  - The request now **waits for the apply**: milliseconds for a live sync, seconds when it falls back to a full restart (including `PostUp`). Previously the restart ran in the background and the response returned at once.
+  - The `message` now describes the outcome (applied live / applied via a full restart / applied at next restart / apply failed). **`delete-client` no longer returns `"Success"`** — scripts that match on message text must be updated.
+  - An apply failure is reported in `message` while `status` stays `success` / HTTP 200: the database change is committed either way.
+- **`toggle-auto-restart` semantics**: same endpoint and field, but "on" now means "sync live, restart only when routes change" rather than "restart on every client change".
+- **The database is the source of truth for live peers**: peers added out-of-band with `wg set` (and out-of-band listen-port changes) are reverted by the next apply.
+- **Schema:** new nullable `admin.last_seen_release_notes` column, added automatically at startup (AutoMigrate). Existing admins see the 1.6.0 notes once after upgrading.
+- Non-Docker hosts need `wg syncconf` (wireguard-tools from mid-2019 or later). The Docker image build now fails if the bundled `wg` lacks it.
+
+### Fixed
+- **Servers with an exposed-LAN client restarted on every client change** ([#24](../../issues/24)): `wg show dump` separates a peer's allowed IPs with commas, but the route check split them on whitespace, so any multi-CIDR peer looked like a changed route and every apply took the full-restart path. Allowed IPs are now split on commas; test fixtures use the real dump format.
+- **Duplicated "Client created" in the create-client response** ([#25](../../issues/25)) when the change was not applied live.
+- **Misleading apply-failure message** ([#26](../../issues/26)): it suggested the server might be stopped, which can't cause that error; it now points to the server logs.
+- Corrected comments/test fixtures that described `wg show dump` header rows wireguard-tools doesn't emit, and dropped an unneeded `wg-quick strip` check from the Docker build ([#28](../../issues/28)).
+
+## [1.5.0] - 2026-10-02
+
+Bug-fix release: nine fixes from the security/robustness review plus a first real test suite. No new features, no schema changes.
+
+### Fixed
+- **Deleting or updating a server raced a concurrent deploy (TOCTOU)** ([#18](../../issues/18)): `delete-server` and `update-server` checked whether the interface was inactive, then cascaded the client/row deletion and removed `<iface>.conf` — all outside the per-interface lock added for #14. A deploy landing inside that window started the interface while the delete/update proceeded, leaving a live `wg-quick` interface with its config file deleted underneath it, or (on delete) a running kernel interface whose database row is gone, so stop/restart via the UI no longer works. Both operations now run check + mutation as one locked critical section (`DeleteServerIfInactiveLocked` / `UpdateServerIfInactiveLocked`), and a concurrent deploy/update against a running interface is refused. **API behavior change:** the "please stop the server first" rejection on these two endpoints now answers `400` instead of `500` (consistent with stop/restart's existing 400; response message unchanged).
+- **Newline injection into generated WireGuard configs** ([#19](../../issues/19)): `GenerateServerConfig` writes the server `Comment` and key fields verbatim into `<iface>.conf`, which `wg-quick` executes as root — a `Comment` (or key) containing a newline injected live directive lines such as `PostUp = <cmd>`. `Validate` now rejects CR/LF in `Comment` and in server/client key pairs (client names were already restricted). `PostUp`/`PostDown` intentionally keep multi-line support: commands are their purpose, and the built-in default template is itself multi-line. Config-integrity hardening — anyone who could set `Comment` could already set `PostUp`.
+- **Missing `serverId` in destructive request bodies panicked the server** ([#21](../../issues/21)): `ValidateDeployData` returned `(nil, nil)` when `serverId` was omitted or non-positive, and the deploy/restart/stop/delete handlers dereferenced it unconditionally — any bearer-token holder could panic a request with e.g. `{"interfaceName":"wg0"}` and no id. A missing/zero/negative id is now a clean `400 Server id is required`.
+- **`GetSubnetBaseCIDR` panicked on malformed CIDRs** ([#22](../../issues/22)): its own error branch dereferenced the `nil` `*ipNet` that `net.ParseCIDR` returns on failure — crashing on the path meant to report the error. Now returns the zero `net.IPNet{}`; all callers already handled the error.
+- **Revoked API tokens could be silently revived** ([#16](../../issues/16)): every authenticated API call finished with a full-row `DB.Save` of the token record to write `last_used_at`/`last_used_ip`. If a revoke landed between the token load and that save, the stale struct wrote `revoked_at` back to `NULL` — the token was alive again while the UI still showed it revoked. The last-used write is now a scoped `UpdateColumns` of the two columns, guarded with `WHERE revoked_at IS NULL`, so it can neither touch `revoked_at` nor write anything at all to a revoked row. Note: tokens that were already revived by the old bug stay valid after this fix — re-revoke them after upgrading.
+- **Token revoke returned success when nothing was revoked** ([#13](../../issues/13)): `RevokeApiToken` returned `database.DB.Error` on the no-rows path — which GORM leaves `nil` after `RowsAffected == 0` — so revoking a nonexistent token id, or another admin's token, answered `200` with nothing revoked. It now returns `gorm.ErrRecordNotFound`, and the revoke endpoint answers `404 Token not found`.
+- **Concurrent server restarts raced on `wg-quick` down/up** ([#14](../../issues/14)): `AutoRestartIfEnabled` ran as an unguarded goroutine off every client create/update/delete, with a check-then-act gap, while manual deploy/stop/restart did the same from HTTP handlers. Rapid client mutations (or an admin restart colliding with auto-restart) could interleave `wg-quick down`/`up` on one interface: "already exists" start failures, `PostUp`/`PostDown` iptables rules applied twice, and raced writes to `<iface>.conf`. All interface lifecycle operations — deploy, stop, restart, auto-restart, auto-start — now run under a per-interface mutex, with the active-state check inside the lock. The HTTP contract is unchanged ("Server is not currently active" still answers 400). Related follow-up filed as [#18](../../issues/18).
+- **Generated server configs no longer set `SaveConfig = true`** ([#15](../../issues/15)): with `SaveConfig` on, `wg-quick down` persisted runtime interface state — including peers added out-of-band with `wg set`, and any PSKs — back into `<iface>.conf` on disk, quietly diverging from the database. **Behavior change:** manually-added `wg set` peers no longer survive a `wg-quick down`. The database is the single source of truth; persistent peers belong in nullGuard as clients. All app-driven flows are unaffected (they regenerate the conf before every start).
+- **Client-IP audit fields were spoofable; IPv6 addresses were mangled** ([#17](../../issues/17)): `GetClientIP` trusted `X-Forwarded-For`/`X-Real-IP` unconditionally, so anyone who could reach the port directly could set arbitrary `CreatedByIP`/`LastUsedIP` values on API tokens. Forwarded headers are now honored only when the TCP peer matches the new `TRUSTED_PROXIES` env var (comma-separated CIDRs/IPs; default empty = never trust, the real connection IP is always recorded). Behind a reverse proxy, set `TRUSTED_PROXIES` (e.g. `127.0.0.1/32`) after upgrading or recorded IPs become the proxy's address. In the same function, port stripping on `RemoteAddr` switched to `net.SplitHostPort`, fixing IPv6 (`[::1]:1234` previously yielded `[::1]` with brackets).
+
+### Added
+- **`TRUSTED_PROXIES` environment variable**: comma-separated CIDRs or bare IPs of reverse proxies allowed to set `X-Forwarded-For`/`X-Real-IP`. Empty (the default) ignores forwarded headers entirely. Documented in the README env table and `.env.example`.
+- **Go test suite** (first one): reusable in-memory-SQLite test infrastructure (`internal/testutil`, mirroring the production single-connection SQLite config) plus regression tests for every fix in this release. Coverage spans the auth gate end-to-end: the real router rejects unauthenticated traffic on all protected routes (and the session-only token self-management endpoints reject bearer auth), middleware 401-vs-redirect behavior and cookie flags, admin/token lifecycle, server/client validation tables (15-char interface limit, CIDR/IP/CSV parsing, keepalive bounds, uniqueness), the 1 MB request-body cap, `wg show dump` peer parsing behind a stubbable exec seam (3-minute freshness threshold), subnet address allocation, client config/zip/QR golden output, and the update field contract (empty/omitted optional fields clear). `go vet ./...` and `go test -race ./...` run on every push/PR via GitHub Actions. Key invariants were mutation-checked: the fix deliberately reverted, the corresponding test observed to fail. Test-only note: bcrypt cost is a package var (production 14; tests run at `MinCost`).
+
+## [1.4.2] - 2026-09-18
+
+### Fixed
+- **Client search filter wiped by the 5s background refresh**: typing a query in the "Search clients" box filtered the list correctly, but each 5-second poll of `/api/v1/load-clients` rebuilt `#clientList` from scratch and only re-applied the sort — the search lived solely in the input event handler, so within seconds the full, unfiltered list was back despite the query still being in the box. The filter logic is now extracted into an `applyClientSearch()` function that `loadServerClients()` calls after `sortClientList()` on every (re)load, so the active query survives the refresh cycle. Two side effects, both improvements: switching servers now keeps the current query and filters the newly loaded list, and an empty response while searching shows "No clients found." instead of the static "No clients configured." message. ([#12](../../issues/12))
+
+## [1.4.1] - 2026-08-30
+
+### Fixed
+- **"Server is running" but stop/restart failed with `/etc/wireguard/<iface>.conf' does not exist`**: after a container recreation (e.g. `docker compose up -d` picking up an image or config change), `/etc/wireguard/` — which lived only in the container's writable layer — was wiped, while the kernel WireGuard interface could remain up and continue serving handshakes. `StopServer` now regenerates the missing `.conf` from the database before invoking `wg-quick down`, and if `wg-quick` still fails while the kernel interface is up, falls back to `ip link delete <iface>` so the operator is no longer stuck with a phantom-running server. The fallback path skips PostDown iptables cleanup, which will linger until the next Start.
+- **`wg-quick down` looking in the wrong directory**: `StopServer` invoked `wg-quick down <iface>`, and with only an interface name `wg-quick` always resolves to its compiled-in default `/etc/wireguard/<iface>.conf` — regardless of `WG_SERVER_CONF_PATH`. Deployments that write configs elsewhere (e.g. the default `./`) hit this on the first stop after startup, until `StartServer` — which already passes the full path — rewrote state to match. `StopServer` now passes the full config path too, so both up and down sides stay symmetric.
+- **`IsServerActive` false positives**: server status was computed by running `wg show` and doing a `strings.Contains` on the full output, so a peer comment/public key or a sibling interface name (`wg0` matching inside `wg01`) could report the wrong server as running. It now shells out to `wg show interfaces` and does an exact whitespace-field match against the interface name.
+
+### Changed
+- `docker-compose.yml` mounts a named `wg_conf` volume at `/etc/wireguard` so WireGuard server configs survive container recreation. The SQLite alternative is now a single `- sqlite_data:/data` line under the existing `volumes:` block (plus uncommenting `sqlite_data:` at the top level) instead of a separate `volumes:` section.
+
+### Removed
+- **`WG_SERVER_DEFAULT_CONF_PATH` environment variable**: dropped from `docker-compose.yml`, `.env.example`, and the Docker Hub README. It was never read by the application — no `config.GetEnv` call referenced it — so setting it had no effect. `WG_SERVER_CONF_PATH` remains the single knob for where server `.conf` files are written.
+
+## [1.4.0] - 2026-08-27
+
+### Added
+- **PostgreSQL support**: setting `DB_TYPE=postgres` runs nullGuard against a PostgreSQL server, using the same `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASS` variables as MySQL. TLS behavior is controlled by a new `DB_SSLMODE` variable (default `disable`). Backed by `gorm.io/driver/postgres`, so the `CGO_ENABLED=0` container build is unaffected.
+- **`DB_SSLMODE` environment variable** (PostgreSQL only): selects the Postgres TLS mode (e.g. `disable`, `require`); defaults to `disable`, so existing MySQL/SQLite deployments are unaffected.
+- **Version in the page footer**: every page footer now shows the current version (e.g. `nullata/nullGuard v1.4.0`), read at startup from the `VERSION` file at the working directory — the same file the image builder tags the container with. If the file is missing, the version is omitted rather than shown as a placeholder. The `Dockerfile` copies `VERSION` into the image so the footer is populated in container deployments.
+
+### Changed
+- `Client.FullTunnel` no longer carries the MySQL-specific `tinyint(1)` column type override — GORM now maps the `bool` field per-dialect (`TINYINT(1)` on MySQL, `BOOLEAN` on PostgreSQL/SQLite), which is required for `AutoMigrate` to succeed on PostgreSQL. Stored values are unchanged on MySQL (`tinyint(1)`) and SQLite.
+- `.env.example` now documents `DB_TYPE` (explicit `mysql` default) and the new `DB_SSLMODE` variable.
+- `docker-compose.yml` gains a commented `postgres:16-alpine` service example with a `postgres_data` named volume, mirroring the existing SQLite alternative block.
+
+## [1.3.1] - 2026-08-26
+
+### Added
+- **Persistent client-list sort**: the "Sort by" selection on the client list is now remembered per browser via `localStorage` (`clientSort` key) and restored on page load. Only the four known sort values (`address`, `name`, `active`, `traffic`) are honored, so a tampered or stale value silently falls back to the default. ([#11](../../issues/11))
+
+### Changed
+- The Address CIDR option in the `#sortClient` `<select>` no longer carries a hard-coded `selected` attribute — the initial value now comes from `localStorage`, falling back to Address CIDR when nothing is stored.
+- `.dockerignore` excludes local agent working directories (`.claude`, `.codex`) so they never end up in the build context.
+
+## [1.3.0] - 2026-07-16
+
+### Added
+- **SQLite support**: setting `DB_TYPE=sqlite` runs nullGuard against a file-based database, with no MySQL/MariaDB server to install or maintain. The file path comes from `DATABASE_URL` (default `nullguard.db` in the working directory) and both the file and its tables are created automatically on first run. Backed by the pure-Go `glebarez/sqlite` driver, so the `CGO_ENABLED=0` container build is unaffected.
+- **`DB_TYPE` environment variable**: selects the database backend, `mysql` (default) or `sqlite`. Existing deployments need no changes — omitting it preserves the previous MySQL behavior, where `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASS` remain required and are validated at startup.
+- **SQLite deployment example in `docker-compose.yml`**: commented-out `DB_TYPE`/`DATABASE_URL` settings and a `sqlite_data:/data` named volume, so the database file survives container restarts and removals. Switching backends is a matter of swapping which block is commented.
+
+### Changed
+- Connection pooling is now chosen per backend. SQLite is capped at a single open connection, since it permits only one writer and additional connections surface as "database is locked" errors. MySQL keeps the existing pool unchanged (10 idle, 100 open, 5 minute idle timeout, 30 minute lifetime).
+- The startup log line now names the active backend: `Database connection established using mysql|sqlite`.
+- Upgraded GORM to v1.30.0 (from v1.25.12). `gorm.io/driver/mysql` stays at v1.5.7, and `go-sql-driver/mysql` and `joho/godotenv` are now direct dependencies. Existing MySQL schemas migrate unchanged.
+- The README and the Docker Hub README now document both database backends, each with its own Docker Compose example.
+- `.gitignore` and `.dockerignore` exclude local SQLite database files (`*.db`) and agent working directories.
+
+### Fixed
+- The Docker Hub README listed the web port variable as `NULLGUARD_PORT`; the variable the application actually reads is `SERVER_PORT`.
+
+## [1.2.2] - 2026-05-03
+
+### Added
+- **Last handshake age per client**: each client card now shows "last handshake Ns ago" (auto-scaling to s/m/h/d, or "never") immediately before the upload/download counters, refreshed on the existing 5s poll. ([#10](../../issues/10))
+- **Client list sort options**: a "Sort by" select next to the search input lets users order clients by Address CIDR (default, IPv4-numeric so `10.0.0.2` precedes `10.0.0.10`), Name (locale-aware ascending), Active first (connected peers first, tie-broken by most-recent handshake), or Most traffic (descending by `transferRx + transferTx`). Sort is reapplied after each background poll. ([#11](../../issues/11))
+
+### Changed
+- The `/api/v1/load-clients` JSON response now includes a `lastHandshake` field (unix seconds, `0` if no handshake has occurred), parsed from the existing `wg show … dump` output and surfaced through `PeerStatus`. ([#10](../../issues/10))
+
+### Fixed
+- Corrected the `for` attribute on the "Search clients" label, which previously pointed at `serverSelect` instead of `searchClient`. ([#11](../../issues/11))
+

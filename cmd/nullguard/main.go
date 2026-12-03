@@ -17,6 +17,7 @@ import (
 	staticfileshandler "nullguard/internal/infrastructure/static"
 	templatehandler "nullguard/internal/infrastructure/template"
 	appversion "nullguard/internal/infrastructure/version"
+	"nullguard/internal/service/releasenotes"
 	serverservice "nullguard/internal/service/server"
 )
 
@@ -42,6 +43,9 @@ func main() {
 
 	// load the application version from the VERSION file
 	appversion.ReadFrom("VERSION")
+
+	// load the release notes shown in the web UI's release notes modal
+	releasenotes.LoadFrom(releasenotes.DefaultPath)
 
 	// initialize session store (must be after LoadEnv)
 	middleware.InitSessionStore()

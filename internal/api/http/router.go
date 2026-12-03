@@ -89,6 +89,10 @@ func SetupRouter() *mux.Router {
 	protected.HandleFunc("/api/v1/tokens", authcontroller.ListApiTokensHandler).Methods("GET")
 	protected.HandleFunc("/api/v1/tokens/{id}", authcontroller.RevokeApiTokenHandler).Methods("DELETE")
 
+	// release notes (marking them seen is session auth only, not bearer)
+	protected.HandleFunc("/api/v1/release-notes", appcontroller.GetReleaseNotesHandler).Methods("GET")
+	protected.HandleFunc("/api/v1/release-notes/seen", appcontroller.MarkReleaseNotesSeenHandler).Methods("POST")
+
 	// main app
 	protected.HandleFunc("/", appcontroller.AppMainPageHandler).Methods("GET")
 

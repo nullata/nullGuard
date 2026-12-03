@@ -18,3 +18,5 @@ integration-tests
 .vessel
 .vessel_*/
 *.db
+# The release notes modal reads this one at runtime.
+!docs/RELEASE-NOTES.md
