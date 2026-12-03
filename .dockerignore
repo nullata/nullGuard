@@ -13,6 +13,10 @@ docker-image-build.sh
 .env
 integration-tests
 .github
+.claude
+.codex
 .vessel
 .vessel_*/
 *.db
+# The release notes modal reads this one at runtime.
+!docs/RELEASE-NOTES.md

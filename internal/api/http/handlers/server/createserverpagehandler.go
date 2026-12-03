@@ -10,6 +10,7 @@ import (
 	"nullguard/internal/domain"
 	"nullguard/internal/infrastructure/config"
 	"nullguard/internal/infrastructure/template"
+	"nullguard/internal/pkg/constants"
 	serverservice "nullguard/internal/service/server"
 )
 
@@ -36,7 +37,7 @@ func CreateServerPageHandler(w http.ResponseWriter, r *http.Request) {
 		newSuggestedPort, newSuggestedAddress, err := serverservice.FindAvailableServerAttributes(serverList)
 		if err != nil {
 			newSuggestedAddress = config.GetEnv("WG_SERVER_DEFAULT_ADDR", "")
-			newSuggestedPort = config.GetEnvInt("WG_SERVER_DEFAULT_PORT", "")
+			newSuggestedPort = config.GetEnvInt("WG_SERVER_DEFAULT_PORT", constants.DefaultWgServerPort)
 		}
 		defaultServer, err = serverservice.BuildNewServerConf(newSuggestedPort, newSuggestedAddress)
 		if err != nil {

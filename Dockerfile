@@ -13,13 +13,17 @@ RUN CGO_ENABLED=0 go build -o nullguard cmd/nullguard/main.go
 
 FROM alpine:3.21
 
-RUN apk add --no-cache wireguard-tools iptables
+# live peer sync needs `wg syncconf` (wireguard-tools >= 0.0.20190702);
+# fail the image build if a base-image bump ever drops it
+RUN apk add --no-cache wireguard-tools iptables \
+    && wg help 2>&1 | grep -q syncconf
 
 WORKDIR /app
 
 COPY --from=builder /build/nullguard .
 COPY --from=builder /build/banner.txt .
 COPY --from=builder /build/VERSION .
+COPY --from=builder /build/docs/RELEASE-NOTES.md ./docs/RELEASE-NOTES.md
 COPY --from=builder /build/templates ./templates
 COPY --from=builder /build/static ./static
 

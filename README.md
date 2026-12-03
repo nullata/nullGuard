@@ -48,8 +48,8 @@ FLUSH PRIVILEGES;
 | `ENV` | Set to `production` for secure session cookies (HTTPS) | _(empty)_ |
 | `WG_SERVER_DEFAULT_NAME` | Default name for new servers | _(empty)_ |
 | `WG_SERVER_DEFAULT_ADDR` | Default address for new servers | _(empty)_ |
-| `WG_SERVER_DEFAULT_PORT` | Default port for new servers | _(empty)_ |
-| `WG_SERVER_DEFAULT_KEEPALIVE` | Default client keepalive for new servers (0-600 seconds) | _(empty)_ |
+| `WG_SERVER_DEFAULT_PORT` | Default port for new servers. Unset or invalid: logs a warning and uses the default | `51820` |
+| `WG_SERVER_DEFAULT_KEEPALIVE` | Default client keepalive for new servers (0-600 seconds). Unset or invalid: logs a warning and uses the default | `30` |
 | `WG_SERVER_DEFAULT_COMMENT` | Default comment for new servers | _(empty)_ |
 | `WG_SERVER_DEFAULT_SUPERNET` | Default supernet CIDR for new servers | _(empty)_ |
 | `WG_CLIENT_DEFAULT_NAME` | Default name for new clients | _(empty)_ |
@@ -216,7 +216,7 @@ curl -X POST http://localhost:8080/api/v1/create-client \
 
 The response includes a ready-to-use WireGuard configuration in the `data.config` field.
 
-6. Restart the server to apply the new client configuration:
+6. If the server is running and **Auto-apply** is enabled for it (the `autoRestart` toggle, via the web UI or `toggle-auto-restart`), the new peer is applied to the live interface immediately with `wg syncconf` — no restart, and nobody else's tunnel drops. Otherwise, restart the server to apply the new client configuration:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/restart-server \
@@ -249,7 +249,7 @@ nullGuard manages WireGuard configurations through a server-client model:
 - Servers must be **stopped** before updating or deleting
 - Servers must be **running** to restart them
 
-**Client changes require server restart**: When you add, update, or delete a client, the server's WireGuard configuration file needs to be regenerated with the new peer list. Changes take effect only after restarting the server (via `restart-server` endpoint or the web UI).
+**Client changes apply live (auto-apply)**: When you add, update, or delete a client, the server's WireGuard configuration file is regenerated from the database. If the server is running and the **Auto-apply** toggle is on for it, the change is pushed to the live interface with `wg syncconf` — peers are added/updated/removed atomically without dropping existing handshakes, so other users' tunnels are untouched. Changes to a client's `exposedLans` fall back to a full restart, because those CIDRs need kernel routes that only `wg-quick` manages. With auto-apply off (or the server stopped), changes take effect at the next restart (via `restart-server` endpoint or the web UI). The database is the source of truth: out-of-band changes made with `wg set` (peers, listen port) are reverted by the next apply.
 
 **Authentication for destructive operations**: Endpoints that deploy, stop, restart, or delete servers require both `serverId` and the server's `interfaceName` for verification. This prevents accidental operations on the wrong server.
 
@@ -803,7 +803,7 @@ Content-Type: application/json
 
 #### Toggle Auto-Restart
 
-Enables or disables automatic server restart when clients are created, updated, or deleted. When enabled, the server will automatically regenerate its configuration and restart after any client modification (only if the server is currently active).
+Enables or disables auto-apply of client changes. When enabled and the server is running, client create/update/delete is applied to the live interface with `wg syncconf` without dropping other peers' tunnels; changes to a client's `exposedLans` (which need kernel routes) fall back to a full restart. When disabled, client changes take effect at the next restart.
 
 ```
 POST /api/v1/toggle-auto-restart
@@ -836,6 +836,33 @@ Content-Type: application/json
   "data": null
 }
 ```
+
+---
+
+#### Release Notes
+
+Returns the release notes of the running version as HTML (escaped server-side), as shown in the web UI's release notes modal. For a patch release, the earlier releases of the same minor version are included. `html` is empty when the notes have no section for the running version.
+
+```
+GET /api/v1/release-notes
+```
+
+**Response:**
+
+```json
+{
+  "timestamp": "2025-01-01T12:00:00Z",
+  "status": "success",
+  "message": "Release notes",
+  "data": {
+    "version": "1.6.0",
+    "html": "<h4>Added</h4><ul><li>...</li></ul>",
+    "unseen": false
+  }
+}
+```
+
+`unseen` is only ever `true` for a browser session whose admin hasn't dismissed this version's notes yet; the web UI opens the modal by itself then. Dismissing it calls `POST /api/v1/release-notes/seen`, which is session-only (bearer tokens get `401`).
 
 ---
 

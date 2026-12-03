@@ -322,6 +322,66 @@ if [[ -n "${exposerId}" && "${exposerId}" != "null" ]]; then
 fi
 
 ###############################
+#  4c. Live peer apply (wg syncconf)
+###############################
+echo ""
+echo "$(bold "[Live peer apply]")"
+
+# turn on auto-apply and deploy the server
+runTest "Enable auto-apply" POST "/api/v1/toggle-auto-restart" 200 \
+  "{\"serverId\":${serverId},\"autoRestart\":true}"
+runTest "Deploy server for live apply" POST "/api/v1/deploy-server" 200 "${deployBody}"
+
+# create a client on the RUNNING server: response must report a live apply
+runTest "Create client on running server" POST "/api/v1/create-client" 200 \
+  "{\"serverId\":${serverId},\"name\":\"live-$$\"}"
+total=$((total + 1))
+liveMsg=$(echo "${lastResponse}" | jq -r '.message // empty')
+if [[ "${liveMsg}" == *"Applied to the running server"* ]]; then
+  pass=$((pass + 1))
+  echo "  $(green "PASS") Live apply reported on create"
+else
+  fail=$((fail + 1))
+  echo "  $(red "FAIL") expected 'Applied to the running server', got '${liveMsg}'"
+fi
+
+# server must still be running afterwards (syncconf must not bounce it)
+runTest "Server still running after live apply" POST "/api/v1/fetch-server" 200 "{\"serverId\":${serverId}}"
+total=$((total + 1))
+isActive=$(echo "${lastResponse}" | jq -r '.data.IsActive')
+if [[ "${isActive}" == "true" ]]; then
+  pass=$((pass + 1))
+  echo "  $(green "PASS") Interface still up after live apply"
+else
+  fail=$((fail + 1))
+  echo "  $(red "FAIL") interface went down during live apply (IsActive=${isActive})"
+fi
+
+# delete the live client: also removed without bounce
+liveClientId=$(curl -s -X GET -H "${authHeader}" "${baseUrl}/api/v1/list-clients/${serverId}" | jq -r '[.data[] | select(.name == "live-'"$$"'")] | .[0].id')
+if [[ -n "${liveClientId}" && "${liveClientId}" != "null" ]]; then
+  runTest "Delete client on running server" DELETE "/api/v1/delete-client" 200 \
+    "{\"clientId\":${liveClientId},\"serverId\":${serverId}}"
+  total=$((total + 1))
+  delMsg=$(echo "${lastResponse}" | jq -r '.message // empty')
+  if [[ "${delMsg}" == *"Removed from the running server"* ]]; then
+    pass=$((pass + 1))
+    echo "  $(green "PASS") Live removal reported on delete"
+  else
+    fail=$((fail + 1))
+    echo "  $(red "FAIL") expected 'Removed from the running server', got '${delMsg}'"
+  fi
+else
+  fail=$((fail + 1))
+  echo "  $(red "FAIL") could not find live-$$ client to delete"
+fi
+
+# leave the server stopped for the cleanup section
+runTest "Stop server after live apply" POST "/api/v1/stop-server" 200 "${deployBody}"
+runTest "Disable auto-apply" POST "/api/v1/toggle-auto-restart" 200 \
+  "{\"serverId\":${serverId},\"autoRestart\":false}"
+
+###############################
 #  5. Cleanup - delete the test server
 ###############################
 echo ""

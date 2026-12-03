@@ -36,12 +36,20 @@ func GetEnv(envVar, defaultVal string) string {
 	return value
 }
 
-// GetEnvInt retrieves an environment variable as an integer with a default fallback
-func GetEnvInt(envVar, defaultVal string) int {
-	value := GetEnv(envVar, defaultVal)
+// GetEnvInt retrieves an environment variable as an integer. An unset or
+// non-numeric value logs a warning and returns fallback; it never exits, so
+// a missing optional setting can't take the whole process down when a page
+// reads it.
+func GetEnvInt(envVar string, fallback int) int {
+	value := os.Getenv(envVar)
+	if value == "" {
+		log.Printf("Warning: %s is not set, using default %d", envVar, fallback)
+		return fallback
+	}
 	parseInt, err := strconv.Atoi(value)
 	if err != nil {
-		log.Fatalf("could not parse %s value to int: %s", envVar, value)
+		log.Printf("Warning: %s=%q is not a valid integer, using default %d", envVar, value, fallback)
+		return fallback
 	}
 	return parseInt
 }

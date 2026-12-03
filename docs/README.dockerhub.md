@@ -344,7 +344,7 @@ All responses follow this format:
 
 ### Important Notes
 
-- **Client changes require server restart** - After creating, updating, or deleting clients, restart the server for changes to take effect
+- **Client changes apply live** - With a server's Auto-apply toggle on and the server running, client create/update/delete is applied to the live interface via `wg syncconf` without dropping other users' tunnels. `exposedLans` changes fall back to a full restart (kernel routes). With Auto-apply off, changes take effect at the next restart
 - **Servers must be stopped** before updating or deleting
 - **Auto-generation** - WireGuard keys, IPs, and allowed IPs are auto-generated when not provided
 - **Interface name verification** - Destructive operations require both `serverId` and `interfaceName` to prevent accidents
@@ -362,7 +362,7 @@ All responses follow this format:
 - The `restart-server` endpoint requires a running server. Use `deploy-server` to start it.
 
 **Client changes not taking effect**
-- Client modifications require a server restart. Use `/api/v1/restart-server`.
+- Enable the server's Auto-apply toggle (via the web UI or `toggle-auto-restart`) to push client changes to the running interface live. Otherwise use `/api/v1/restart-server`.
 
 ## Links
 

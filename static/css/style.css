@@ -717,3 +717,89 @@ select.form-control,
         opacity: 0.5;
     }
 }
+
+/* ---- Release notes ---- */
+.footer-link {
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--link-color);
+    cursor: pointer;
+}
+
+.footer-link:hover {
+    color: var(--link-hover);
+    text-decoration: underline;
+}
+
+#release-notes-modal .btn-close {
+    filter: invert(1) grayscale(100%) brightness(200%);
+}
+
+.release-notes-brand {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin-bottom: 16px;
+    font-size: 1.5rem;
+    font-weight: 600;
+}
+
+.release-notes-logo {
+    height: 40px;
+}
+
+.release-notes-body {
+    line-height: 1.5;
+}
+
+.release-notes-body a,
+.release-notes-repo a {
+    color: var(--link-color);
+}
+
+.release-notes-repo {
+    justify-content: center;
+    border-top-color: var(--border-color);
+}
+
+/* A version heading, when a patch release also shows earlier releases of its minor version. */
+.release-notes-body h3 {
+    margin: 20px 0 4px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 1.15rem;
+    font-weight: 700;
+}
+
+.release-notes-body h3:first-child {
+    margin-top: 0;
+}
+
+.release-notes-body h4 {
+    margin: 14px 0 6px;
+    font-size: 1rem;
+    font-weight: 700;
+    color: var(--link-color);
+}
+
+.release-notes-body ul {
+    padding-left: 20px;
+}
+
+.release-notes-body li {
+    margin-bottom: 8px;
+}
+
+.release-notes-body li ul {
+    margin-top: 6px;
+}
+
+.release-notes-body code {
+    color: var(--text-primary);
+    background-color: var(--bg-secondary);
+    padding: 1px 4px;
+    border-radius: 3px;
+}

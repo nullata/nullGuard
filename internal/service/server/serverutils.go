@@ -90,6 +90,25 @@ var (
 		err = cmd.Run()
 		return out.String(), err
 	}
+
+	// execWgSyncConf runs `wg syncconf <iface> /dev/stdin` with conf piped
+	// to stdin. syncconf reconciles the interface against the payload
+	// atomically — added/changed peers are applied, and any peer NOT in the
+	// payload is REMOVED — without touching handshakes, addresses, or
+	// wg-quick's routing (the [Interface] section is limited to native wg
+	// keys; wg-quick-only keys make wg reject the whole file). The payload
+	// therefore has to be the wgOnly render from renderServerConfig; the
+	// on-disk full conf (with Address/PostUp/PostDown) would be rejected.
+	// Fails if the interface does not exist ("No such device"): callers must
+	// hold the per-interface lock and check IsServerActive before calling.
+	execWgSyncConf = func(interfaceName, conf string) (stderr string, err error) {
+		cmd := exec.Command("wg", "syncconf", interfaceName, "/dev/stdin")
+		cmd.Stdin = strings.NewReader(conf)
+		var errBuf bytes.Buffer
+		cmd.Stderr = &errBuf
+		err = cmd.Run()
+		return errBuf.String(), err
+	}
 )
 
 // fetches the WAN IP address of the local system
@@ -214,12 +233,32 @@ func getNormalizedServerConfigPath() (string, error) {
 	return serverConfigPath, nil
 }
 
-func GenerateServerConfig(server domain.Server) error {
-	serverConfigPath, err := getNormalizedServerConfigPath()
-	if err != nil {
-		return err
+// peerAllowedIPs returns the AllowedIPs entries a client contributes to the
+// server conf: its own address CIDR plus any exposed LAN CIDRs. Used by both
+// conf renderers so the full and wg-only variants can never diverge here.
+func peerAllowedIPs(client domain.Client) string {
+	allowedIPs := client.AddressCidr
+	if client.ExposedLans != nil {
+		for _, c := range validation.SplitCidrCsv(*client.ExposedLans) {
+			allowedIPs += ", " + c
+		}
 	}
+	return allowedIPs
+}
 
+// renderServerConfig renders both server config variants from the same
+// (server, clients) data:
+//
+//   - full: the wg-quick config written to <iface>.conf, byte-identical to
+//     what GenerateServerConfig has always produced (golden tests in
+//     serverconfig_test.go gate any change).
+//   - wgOnly: the same interface minus the wg-quick-only keys (Address,
+//     PostUp, PostDown), suitable for `wg syncconf` on a live interface.
+//     wg rejects unrecognized wg-quick keys outright, so the stripped
+//     variant must never contain them. Peer sections are identical.
+//
+// Pure: no I/O, so golden tests cover both outputs directly.
+func renderServerConfig(server domain.Server, clients []domain.Client) (full string, wgOnly string) {
 	// determine the comment value
 	var comment = server.Comment
 	if len(strings.TrimSpace(comment)) == 0 {
@@ -242,7 +281,7 @@ func GenerateServerConfig(server domain.Server) error {
 	// <iface>.conf. The database is the single source of truth: every
 	// app-driven start regenerates the conf from it, and persistent peers
 	// belong in nullGuard as clients, not in hand-edited conf drift.
-	config := fmt.Sprintf(`[Interface]
+	full = fmt.Sprintf(`[Interface]
 # %s
 Address = %s
 %s%sListenPort = %d
@@ -256,24 +295,42 @@ PrivateKey = %s
 		server.PrivateKey,
 	)
 
-	// add client peers
+	// wg-quick manages Address/routing/iptables at `up`; `wg syncconf`
+	// only understands the native wg keys and rejects wg-quick-only ones,
+	// so the sync payload carries just PrivateKey/ListenPort plus peers.
+	wgOnly = fmt.Sprintf(`[Interface]
+PrivateKey = %s
+ListenPort = %d
+`,
+		server.PrivateKey,
+		server.Port,
+	)
+
+	for _, client := range clients {
+		peer := fmt.Sprintf("\n[Peer]\n# %s\nPublicKey = %s\nAllowedIPs = %s\n",
+			client.Name, client.PublicKey, peerAllowedIPs(client))
+		if client.Keepalive > 0 {
+			peer += fmt.Sprintf("PersistentKeepalive = %d\n", client.Keepalive)
+		}
+		full += peer
+		wgOnly += peer
+	}
+
+	return full, wgOnly
+}
+
+func GenerateServerConfig(server domain.Server) error {
+	serverConfigPath, err := getNormalizedServerConfigPath()
+	if err != nil {
+		return err
+	}
+
 	clients, err := repository.FetchServerClientsList(server)
 	if err != nil {
 		return fmt.Errorf("failed to fetch clients for server %s: %w", server.InterfaceName, err)
 	}
-	for _, client := range clients {
-		allowedIPs := client.AddressCidr
-		if client.ExposedLans != nil {
-			for _, c := range validation.SplitCidrCsv(*client.ExposedLans) {
-				allowedIPs += ", " + c
-			}
-		}
-		config += fmt.Sprintf("\n[Peer]\n# %s\nPublicKey = %s\nAllowedIPs = %s\n",
-			client.Name, client.PublicKey, allowedIPs)
-		if client.Keepalive > 0 {
-			config += fmt.Sprintf("PersistentKeepalive = %d\n", client.Keepalive)
-		}
-	}
+
+	config, _ := renderServerConfig(server, clients)
 
 	// write the configuration to a file
 	fullConfigPath := serverConfigPath + server.InterfaceName + constants.WgServerConfExt
@@ -313,6 +370,11 @@ func GetPeerStatuses(interfaceName string) map[string]PeerStatus {
 		}
 		fields := strings.Split(line, "\t")
 		if len(fields) < 7 {
+			continue
+		}
+		// defensive: wireguard-tools prints no header rows, but never
+		// parse one as a peer literally named "public key"
+		if fields[0] == "public key" {
 			continue
 		}
 
@@ -476,6 +538,295 @@ func AutoStartServers() {
 	}
 }
 
+// peerAllowedIPsFromDump returns the AllowedIPs currently configured on each
+// live peer of the interface, from `wg show <iface> dump`. The dump is one
+// interface row (4 tab-separated fields: private key, public key, listen
+// port, fwmark) followed by one 8-field row per peer. Field 3 of a peer row
+// is its AllowedIPs list, COMMA-separated with no spaces
+// ("10.0.0.2/32,192.168.5.0/24"), or "(none)" when the peer has none.
+// wireguard-tools prints no header rows; the "public key" skip below is
+// purely defensive and costs nothing.
+//
+// It fails closed: any row that is neither the interface row nor a full
+// peer row makes the whole read an error, because the caller uses the
+// result to decide whether a live syncconf could strand kernel routes — an
+// incomplete picture must fall back to the full restart.
+func peerAllowedIPsFromDump(interfaceName string) (map[string][]string, error) {
+	out, err := execWgShowDump(interfaceName)
+	if err != nil {
+		return nil, fmt.Errorf("wg show %s dump: %w", interfaceName, err)
+	}
+
+	peers := make(map[string][]string)
+	for i, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		switch {
+		case len(fields) == 4:
+			// interface row (priv, pub, port, fwmark): expected, skip
+		case len(fields) >= 8 && fields[0] == "public key":
+			// defensive: not emitted by wireguard-tools, but a header row
+			// must never be parsed as a peer
+		case len(fields) >= 8:
+			peers[fields[0]] = splitAllowedIPs(fields[3])
+		default:
+			return nil, fmt.Errorf("wg show %s dump: unexpected line %d (%q)", interfaceName, i, line)
+		}
+	}
+	return peers, nil
+}
+
+// splitAllowedIPs splits a dump allowed-ips field into bare CIDRs. wg
+// separates entries with commas; whitespace is tolerated too. A peer with no
+// AllowedIPs prints "(none)", which is an empty list, not an unparseable
+// CIDR (that would permanently differ from the desired set and force a
+// restart on every apply).
+func splitAllowedIPs(field string) []string {
+	ips := strings.FieldsFunc(field, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	})
+	if len(ips) == 1 && ips[0] == "(none)" {
+		return nil
+	}
+	return ips
+}
+
+// uncoveredCidrs returns the set of AllowedIPs CIDRs wg-quick would have
+// installed explicit routes for: those not contained in the interface's own
+// subnet (which already routes connected clients). Client AddressCidrs are
+// normally covered by server.Address; exposed-LAN CIDRs are not. `wg
+// syncconf` updates the WireGuard routing table but does NOT add or delete
+// kernel routes, so a change to this set must go through the full
+// wg-quick restart instead of a live sync.
+func uncoveredCidrs(server domain.Server, allowedByPeer map[string][]string) map[string]bool {
+	_, subnet, err := net.ParseCIDR(server.Address)
+	uncovered := make(map[string]bool)
+	// A bad server address means we cannot judge coverage at all — treat
+	// everything as uncovered so any change triggers the safe restart.
+	if err != nil {
+		for _, cidrs := range allowedByPeer {
+			for _, c := range cidrs {
+				uncovered[c] = true
+			}
+		}
+		return uncovered
+	}
+	for _, cidrs := range allowedByPeer {
+		for _, c := range cidrs {
+			_, ipNet, perr := net.ParseCIDR(c)
+			// Covered iff the interface subnet route already reaches the
+			// whole peer network: subnet contains the network base AND is
+			// no longer-specific than it (equal CIDR counts as covered).
+			// In-subnet client /32s are reachable via the subnet route, so
+			// adding/removing one is syncconf-safe; exposed LANs (e.g.
+			// 192.168.5.0/24 under a /24 subnet) and 0.0.0.0/0-style
+			// broader networks are not. Unparseable: treat as uncovered so
+			// any change falls back to the safe full restart.
+			//
+			// Sets are keyed by the CANONICAL (masked) form: `wg show dump`
+			// always prints AllowedIPs masked, while DB strings are stored
+			// as the user typed them (host bits set, leading zeros, etc.).
+			// Comparing raw strings would see a permanent difference and
+			// bounce on every single apply.
+			if perr != nil || !subnet.Contains(ipNet.IP) || prefixLen(ipNet) < prefixLen(subnet) {
+				uncovered[ipNetString(c, ipNet, perr)] = true
+			}
+		}
+	}
+	return uncovered
+}
+
+// ipNetString canonicalizes a CIDR for set comparison: the masked network
+// form when it parsed, else the raw string (which is already being marked
+// uncovered — its only job is to keep the two sets different).
+func ipNetString(raw string, ipNet *net.IPNet, err error) string {
+	if err != nil || ipNet == nil {
+		return raw
+	}
+	return ipNet.String()
+}
+
+func prefixLen(ipNet *net.IPNet) int {
+	ones, _ := ipNet.Mask.Size()
+	return ones
+}
+
+// ApplyResult describes how a client change reached the running server.
+type ApplyResult int
+
+const (
+	// ApplyNone: no interface operation happened (auto-apply off, the
+	// interface is stopped, or the apply was skipped because the server
+	// row changed underneath us). The DB row is still saved; the change
+	// lands at the next start/restart.
+	ApplyNone ApplyResult = iota
+	// ApplySynced: peers updated live via `wg syncconf` — no handshakes
+	// were dropped.
+	ApplySynced
+	// ApplyRestarted: the interface went through a full wg-quick
+	// stop/start — because the change needed kernel routes only wg-quick
+	// manages, or as the fallback when the live peer state could not be
+	// read or syncconf failed. The change is live, but all tunnels bounced.
+	ApplyRestarted
+)
+
+// ApplyClientChanges applies client create/update/delete changes to a
+// running interface without dropping anyone's tunnel — the headline of the
+// live-peer-sync feature, replacing the old AutoRestartIfEnabled full
+// wg-quick bounce.
+//
+// Flow: gated on the server's AutoRestart flag (kept as the opt-in switch,
+// same column, stricter behavior); under the per-interface lock, if the
+// interface is not running there is nothing to apply (the change lands at
+// next deploy). Otherwise the on-disk <iface>.conf is regenerated from the
+// DB (keeping it current for the next restart) and the wg-only payload is
+// applied via `wg syncconf`, which adds/updates/removes peers atomically
+// while existing handshakes, addresses, and iptables state survive.
+//
+// Fallbacks keep the dangerous edges contained:
+//   - syncconf never touches kernel routes, so if the set of AllowedIPs
+//     CIDRs outside the interface subnet changes (a client's exposedLans
+//     added/removed), the change instead goes through the full wg-quick
+//     restart so routing stays correct;
+//   - syncconf silently REMOVES every peer missing from the payload, so if
+//     the peer picture cannot be read reliably (dump failure) the safe
+//     full restart runs instead. Conf generation/fetch errors abort before
+//     any exec — an empty client list caused by an error must never sync;
+//   - if syncconf itself fails on the (known-active) interface, the full
+//     restart runs so the change is still applied.
+//
+// ApplyNone with a nil error means the flag is off or the interface is
+// down: the DB change is committed and will take effect at the next
+// restart. Errors are returned for the handler to surface in its message.
+func ApplyClientChanges(serverID int) (ApplyResult, error) {
+	server, err := GetServerByID(serverID)
+	if err != nil {
+		return ApplyNone, fmt.Errorf("failed to fetch server: %w", err)
+	}
+
+	if !server.AutoRestart {
+		return ApplyNone, nil
+	}
+	outerInterface := server.InterfaceName
+	var result ApplyResult
+
+	err = WithServerLock(outerInterface, func() error {
+		// Re-read the server row INSIDE the lock: between the outer read
+		// and lock acquisition the row may have been updated (new port or
+		// keypair via stop -> update -> deploy) or deleted. Applying from
+		// the stale copy would push an outdated PrivateKey/ListenPort onto
+		// the live interface via syncconf and break every client.
+		server, err := GetServerByID(serverID)
+		if err != nil {
+			log.Printf("Live apply for %d: server row no longer readable, skipping apply: %v", serverID, err)
+			return nil
+		}
+		if server.InterfaceName != outerInterface {
+			log.Printf("Live apply for %d: interface changed %s -> %s mid-request, skipping apply", serverID, outerInterface, server.InterfaceName)
+			return nil
+		}
+		if !server.AutoRestart {
+			return nil
+		}
+
+		// active check inside the lock: a stop landing between this check
+		// and the syncconf would make syncconf fail on a dead interface at
+		// best and reopen the #18 interleave class at worst
+		isActive, err := IsServerActive(server)
+		if err != nil {
+			return fmt.Errorf("failed to check server status: %w", err)
+		}
+		if !isActive {
+			return nil
+		}
+
+		clients, err := repository.FetchServerClientsList(server)
+		if err != nil {
+			// never sync on a possibly-empty/partial list: syncconf
+			// removes every live peer missing from the payload
+			return fmt.Errorf("failed to fetch clients for server %s: %w", server.InterfaceName, err)
+		}
+
+		full, wgOnly := renderServerConfig(server, clients)
+
+		// keep the on-disk conf in step with the DB so the next wg-quick
+		// start sees the same peers. Written before the live update: if
+		// the update below fails, the file matches the DB and the state
+		// is self-healing at the next start (a future drift detector
+		// would flag it as "pending changes", which is correct).
+		serverConfigPath, err := getNormalizedServerConfigPath()
+		if err != nil {
+			return err
+		}
+		fullConfigPath := serverConfigPath + server.InterfaceName + constants.WgServerConfExt
+		if err := utils.WriteToFile(fullConfigPath, full, 0600); err != nil {
+			return err
+		}
+
+		live, err := peerAllowedIPsFromDump(server.InterfaceName)
+		if err != nil {
+			log.Printf("Live sync for %s: peer read failed (%v); falling back to full restart", server.InterfaceName, err)
+			if rerr := restartServer(server); rerr != nil {
+				return rerr
+			}
+			result = ApplyRestarted // change is live via the bounce
+			return nil
+		}
+
+		desired := make(map[string][]string, len(clients))
+		for _, c := range clients {
+			// same splitter as the live side, so both sets are built
+			// from bare CIDRs (peerAllowedIPs joins with ", ")
+			desired[c.PublicKey] = splitAllowedIPs(peerAllowedIPs(c))
+		}
+
+		if !sameCidrSet(uncoveredCidrs(server, live), uncoveredCidrs(server, desired)) {
+			log.Printf("Live sync for %s: routed (out-of-subnet) AllowedIPs changed; full restart required", server.InterfaceName)
+			if rerr := restartServer(server); rerr != nil {
+				return rerr
+			}
+			result = ApplyRestarted // change is live via the bounce
+			return nil
+		}
+
+		if stderr, err := execWgSyncConf(server.InterfaceName, wgOnly); err != nil {
+			// The interface is known active (checked under this lock), so
+			// a syncconf failure means the tool itself misbehaved (e.g. an
+			// old wireguard-tools without syncconf). Fall back to the full
+			// restart rather than leave the change unapplied, as the
+			// pre-1.6.0 auto-restart would have applied it.
+			log.Printf("Live sync for %s: syncconf failed (%v: %s); falling back to full restart",
+				server.InterfaceName, err, strings.TrimSpace(stderr))
+			if rerr := restartServer(server); rerr != nil {
+				return fmt.Errorf("syncconf on %s failed (%s) and fallback restart failed: %w",
+					server.InterfaceName, strings.TrimSpace(stderr), rerr)
+			}
+			result = ApplyRestarted // change is live via the bounce
+			return nil
+		}
+		result = ApplySynced
+		return nil
+	})
+	if err != nil {
+		return ApplyNone, err
+	}
+	return result, nil
+}
+
+func sameCidrSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
+
 // SetAutoRestart updates the auto-restart flag for a server
 func SetAutoRestart(serverID int, enabled bool) error {
 	server, err := GetServerByID(serverID)
@@ -484,47 +835,6 @@ func SetAutoRestart(serverID int, enabled bool) error {
 	}
 	server.AutoRestart = enabled
 	return repository.UpdateServer(&server)
-}
-
-// AutoRestartIfEnabled checks if a server has auto-restart enabled and is active,
-// and if so, restarts it. Errors are logged but not returned since this is a
-// best-effort operation that should not block the caller.
-//
-// The whole check-act sequence runs under the per-interface lock, so it can
-// no longer interleave with manual restarts, other auto-restarts, or deploys
-// (previously it fired as an unguarded goroutine from client mutation
-// handlers, racing wg-quick down/up on the same interface).
-func AutoRestartIfEnabled(serverID int) {
-	server, err := GetServerByID(serverID)
-	if err != nil {
-		log.Printf("Auto-restart: failed to fetch server %d: %v", serverID, err)
-		return
-	}
-
-	if !server.AutoRestart {
-		return
-	}
-
-	restarted := false
-	err = WithServerLock(server.InterfaceName, func() error {
-		// active check happens inside the lock to avoid check-then-act races
-		isActive, err := IsServerActive(server)
-		if err != nil || !isActive {
-			return nil
-		}
-		if err := restartServer(server); err != nil {
-			return err
-		}
-		restarted = true
-		return nil
-	})
-	if err != nil {
-		log.Printf("Auto-restart: failed to restart %s: %v", server.InterfaceName, err)
-		return
-	}
-	if restarted {
-		log.Printf("Auto-restart: restarted %s", server.InterfaceName)
-	}
 }
 
 // restartServer performs stop -> regenerate config -> start. The

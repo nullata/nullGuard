@@ -8,6 +8,8 @@ import (
 	"log"
 	"nullguard/internal/domain"
 	"nullguard/internal/infrastructure/database"
+
+	"gorm.io/gorm"
 )
 
 func CheckAdminExists() (bool, error) {
@@ -51,4 +53,29 @@ func GetFirstAdmin() (*domain.Admin, error) {
 		return nil, err
 	}
 	return &admin, nil
+}
+
+func GetAdminByID(id uint) (*domain.Admin, error) {
+	var admin domain.Admin
+	if err := database.DB.First(&admin, id).Error; err != nil {
+		log.Printf("Error getting admin by id: %v", err)
+		return nil, err
+	}
+	return &admin, nil
+}
+
+// SetAdminLastSeenReleaseNotes records the release notes version an admin
+// has seen. A scoped single-column update, so it can't overwrite anything
+// else on the row (e.g. a concurrent password change).
+func SetAdminLastSeenReleaseNotes(id uint, version string) error {
+	res := database.DB.Model(&domain.Admin{}).Where("id = ?", id).
+		UpdateColumn("last_seen_release_notes", version)
+	if res.Error != nil {
+		log.Printf("Error updating admin release notes version: %v", res.Error)
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }

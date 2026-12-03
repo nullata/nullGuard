@@ -13,6 +13,7 @@ import (
 	"nullguard/internal/domain"
 	"nullguard/internal/infrastructure/config"
 	database "nullguard/internal/infrastructure/database"
+	"nullguard/internal/pkg/constants"
 	"nullguard/internal/pkg/httputil"
 	"nullguard/internal/pkg/validation"
 	"nullguard/internal/repository"
@@ -126,7 +127,7 @@ func BuildNewServerConf(port int, address string) (domain.Server, error) {
 	defaultComment := ""
 
 	defaultSupernetCidr := config.GetEnv("WG_SERVER_DEFAULT_SUPERNET", "")
-	defaultKeepAlive := config.GetEnvInt("WG_SERVER_DEFAULT_KEEPALIVE", "")
+	defaultKeepAlive := config.GetEnvInt("WG_SERVER_DEFAULT_KEEPALIVE", constants.DefaultWgServerKeepalive)
 
 	defaultHostNetworkInterface, err := getDefaultInterface()
 	if err != nil {
@@ -157,9 +158,9 @@ func BuildDefaultServerConf() (domain.Server, error) {
 	defaultName := config.GetEnv("WG_SERVER_DEFAULT_NAME", "")
 	defaultComment := config.GetEnv("WG_SERVER_DEFAULT_COMMENT", "")
 	defaultAddress := config.GetEnv("WG_SERVER_DEFAULT_ADDR", "")
-	defaultPort := config.GetEnvInt("WG_SERVER_DEFAULT_PORT", "")
+	defaultPort := config.GetEnvInt("WG_SERVER_DEFAULT_PORT", constants.DefaultWgServerPort)
 	defaultSupernetCidr := config.GetEnv("WG_SERVER_DEFAULT_SUPERNET", "")
-	defaultKeepAlive := config.GetEnvInt("WG_SERVER_DEFAULT_KEEPALIVE", "")
+	defaultKeepAlive := config.GetEnvInt("WG_SERVER_DEFAULT_KEEPALIVE", constants.DefaultWgServerKeepalive)
 
 	defaultHostNetworkInterface, err := getDefaultInterface()
 	if err != nil {

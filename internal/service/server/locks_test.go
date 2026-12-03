@@ -24,19 +24,22 @@ import (
 type fakeExec struct {
 	mu      sync.Mutex
 	seq     []string                 // ordered "<op> <target>" records
-	active  map[string]int           // interface -> in-flight wg-quick ops
+	active  map[string]int           // interface -> in-flight wg-quick/syncconf ops
 	maxAct  map[string]int           // interface -> high-water mark of in-flight ops
 	blockOn map[string]chan struct{} // if set, wg-quick for that iface waits
 
 	activeIfaces atomic.Value // string: space-separated `wg show interfaces` output
 	ipDeleteErr  error
+	syncErr      error
+	syncStdin    map[string]string // iface -> stdin of the last syncconf call
 }
 
 func newFakeExec() *fakeExec {
 	f := &fakeExec{
-		active:  map[string]int{},
-		maxAct:  map[string]int{},
-		blockOn: map[string]chan struct{}{},
+		active:    map[string]int{},
+		maxAct:    map[string]int{},
+		blockOn:   map[string]chan struct{}{},
+		syncStdin: map[string]string{},
 	}
 	f.activeIfaces.Store("")
 	return f
@@ -47,13 +50,14 @@ func newFakeExec() *fakeExec {
 func (f *fakeExec) install(t *testing.T) {
 	t.Helper()
 
-	realWgQuick, realIPDelete, realShow := execWgQuick, execIPLinkDelete, execWgShowInterfaces
+	realWgQuick, realIPDelete, realShow, realSync := execWgQuick, execIPLinkDelete, execWgShowInterfaces, execWgSyncConf
 	execWgQuick = f.wgQuick
 	execIPLinkDelete = f.ipLinkDelete
 	execWgShowInterfaces = f.wgShowInterfaces
+	execWgSyncConf = f.wgSyncConf
 
 	t.Cleanup(func() {
-		execWgQuick, execIPLinkDelete, execWgShowInterfaces = realWgQuick, realIPDelete, realShow
+		execWgQuick, execIPLinkDelete, execWgShowInterfaces, execWgSyncConf = realWgQuick, realIPDelete, realShow, realSync
 	})
 }
 
@@ -87,7 +91,40 @@ func (f *fakeExec) wgQuick(args ...string) (string, error) {
 	f.mu.Lock()
 	f.active[iface]--
 	f.mu.Unlock()
+
+	// Mirror the real kernel: a successful wg-quick up/down changes which
+	// interfaces `wg show interfaces` lists (the fake never errors, so on
+	// success is always). Without this, an IsServerActive check after a
+	// completed stop would still see the interface live, making "no exec
+	// after stop" assertions vacuous. Tests that need a failing down
+	// replace the seam and control the active set themselves.
+	f.mutateActive(iface, op == "up")
 	return "", nil
+}
+
+// mutateActive adds or removes iface from the fake `wg show interfaces`
+// output, atomically.
+func (f *fakeExec) mutateActive(iface string, add bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	current := strings.Fields(f.activeIfaces.Load().(string))
+	out := current
+	if add {
+		for _, s := range current {
+			if s == iface {
+				return
+			}
+		}
+		out = append(current, iface)
+	} else {
+		out = nil
+		for _, s := range current {
+			if s != iface {
+				out = append(out, s)
+			}
+		}
+	}
+	f.activeIfaces.Store(strings.Join(out, " "))
 }
 
 func (f *fakeExec) ipLinkDelete(iface string) (string, error) {
@@ -98,6 +135,46 @@ func (f *fakeExec) ipLinkDelete(iface string) (string, error) {
 		return "fake ip failure", f.ipDeleteErr
 	}
 	return "", nil
+}
+
+// wgSyncConf records syncconf calls (op "sync <iface>") and captures the
+// piped payload, which is what the apply tests assert on: the exact peer
+// set that would reach the live interface.
+func (f *fakeExec) wgSyncConf(iface, conf string) (string, error) {
+	f.mu.Lock()
+	f.seq = append(f.seq, "sync "+iface)
+	f.active[iface]++
+	if f.active[iface] > f.maxAct[iface] {
+		f.maxAct[iface] = f.active[iface]
+	}
+	f.syncStdin[iface] = conf
+	f.mu.Unlock()
+
+	time.Sleep(2 * time.Millisecond)
+
+	f.mu.Lock()
+	f.active[iface]--
+	err := f.syncErr
+	f.mu.Unlock()
+	if err != nil {
+		return "fake: syncconf failure", err
+	}
+	return "", nil
+}
+
+// lastSyncPayload returns the captured stdin of the most recent syncconf
+// for the interface ("" if none).
+func (f *fakeExec) lastSyncPayload(iface string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.syncStdin[iface]
+}
+
+// setSyncErr arms (or clears) a syncconf failure. Callers must not hold f.mu.
+func (f *fakeExec) setSyncErr(err error) {
+	f.mu.Lock()
+	f.syncErr = err
+	f.mu.Unlock()
 }
 
 func (f *fakeExec) wgShowInterfaces() (string, error) {
@@ -294,50 +371,5 @@ func TestStopServerLocked_WgQuickFailureFallsBackToIPLinkDelete(t *testing.T) {
 	}
 }
 
-// AutoRestartIfEnabled must fetch from the DB, restart when active, and —
-// the #14 regression — serialize concurrent auto-restarts on the same
-// interface.
-func TestAutoRestartIfEnabled_ConcurrentCallsSerialize(t *testing.T) {
-	f := setupExecTest(t)
-	f.setActive("wg3")
-
-	srv := testServer("wg3")
-	srv.AutoRestart = true
-	createServerRow(t, &srv)
-
-	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			AutoRestartIfEnabled(int(srv.ID))
-		}()
-	}
-	wg.Wait()
-
-	if got := f.maxConcurrent("wg3"); got > 1 {
-		t.Fatalf("auto-restarts overlapped up to depth %d (seq: %v)", got, f.sequence())
-	}
-	// every one of the 6 calls must have produced a complete down+up pair
-	if n := f.countOf("down", "wg3"); n != 6 {
-		t.Fatalf("expected 6 down calls, got %d (seq: %v)", n, f.sequence())
-	}
-	if n := f.countOf("up", "wg3"); n != 6 {
-		t.Fatalf("expected 6 up calls, got %d (seq: %v)", n, f.sequence())
-	}
-}
-
-func TestAutoRestartIfEnabled_FlagOffDoesNothing(t *testing.T) {
-	f := setupExecTest(t)
-	f.setActive("wg3")
-
-	srv := testServer("wg3")
-	srv.AutoRestart = false
-	createServerRow(t, &srv)
-
-	AutoRestartIfEnabled(int(srv.ID))
-
-	if len(f.sequence()) != 0 {
-		t.Fatalf("no wg-quick calls expected with AutoRestart=false, got %v", f.sequence())
-	}
-}
+// AutoRestartIfEnabled's serialization and flag-off coverage moved to
+// applyclient_test.go for its successor, ApplyClientChanges.
