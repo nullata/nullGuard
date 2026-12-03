@@ -48,7 +48,20 @@ func UpdateClient(w http.ResponseWriter, r *http.Request) {
 
 	clientservice.ClearClientSessionData(w, r)
 
-	go serverservice.AutoRestartIfEnabled(int(newClient.ServerID))
+	// Push the updated peer to the running interface live (wg syncconf) when
+	// auto-apply is on; otherwise the change lands at the next restart.
+	message := "Client updated. Changes will be applied after the server is restarted"
+	if result, err := serverservice.ApplyClientChanges(int(newClient.ServerID)); err != nil {
+		log.Printf("Client updated but live apply failed: %v", err)
+		message = "Client updated, but applying it to the running server failed — the server may be stopped; start or restart it to apply"
+	} else {
+		switch result {
+		case serverservice.ApplySynced:
+			message = "Client updated. Applied to the running server without restarting it"
+		case serverservice.ApplyRestarted:
+			message = "Client updated. Applied, but the change required restarting the server (route change)"
+		}
+	}
 
-	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Client updated. Changes will be applied after the server is restarted", nil)
+	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, message, nil)
 }

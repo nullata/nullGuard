@@ -104,17 +104,33 @@ func CreateClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Apply the new peer to the running interface live (wg syncconf) when
+	// the server has auto-apply enabled. Synchronous so the response can
+	// reflect whether the change is actually live; the DB row is committed
+	// either way, so this stays a 200 success. Runs before the client-config
+	// step below because the row exists even if config generation fails.
+	applyMsg := ". Client created. Change will be applied when the server is restarted"
+	if result, err := serverservice.ApplyClientChanges(*serverID); err != nil {
+		log.Printf("Client created but live apply failed: %v", err)
+		applyMsg = ". Client created, but applying it to the running server failed — the server may be stopped; start or restart it to apply"
+	} else {
+		switch result {
+		case serverservice.ApplySynced:
+			applyMsg = ". Applied to the running server without restarting it"
+		case serverservice.ApplyRestarted:
+			applyMsg = ". Applied, but the change required restarting the server (route change)"
+		}
+	}
+
 	// generate the client config file content
 	configContent, err := clientservice.GenerateClientConfig(client)
 	if err != nil {
 		log.Printf("Client created but failed to generate config: %v", err)
-		httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Client created", nil)
+		httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Client created"+applyMsg, nil)
 		return
 	}
 
-	go serverservice.AutoRestartIfEnabled(*serverID)
-
-	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Client created", map[string]string{
+	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Client created"+applyMsg, map[string]string{
 		"config": configContent,
 	})
 }

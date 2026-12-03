@@ -62,6 +62,28 @@ func TestGetPeerStatuses_Parsing(t *testing.T) {
 	if never := statuses["PEERNEVER"]; never.IsConnected || never.LastHandshake != 0 {
 		t.Fatalf("never-handshaked peer mis-parsed: %+v", never)
 	}
+
+	// Modern wireguard-tools dumps prepend a "private key" header and a
+	// 4-field interface row BEFORE the peer header (the old shape starts
+	// straight with the iface row at line 0, which the skip above covers).
+	// None of those rows may parse as a peer.
+	modern := strings.Join([]string{
+		"private key\tpre-shared key\tlistening port\tlisten port fwmark",
+		"aAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\tPUBKEY\t51820\toff",
+		header,
+		wgDumpLine("PEERFRESH", "", "1.2.3.4:5678", "10.8.0.2/32", recent, 1000, 2000),
+	}, "\n") + "\n"
+	stubDump(t, modern, nil)
+	modernStatuses := GetPeerStatuses("wg9")
+	if len(modernStatuses) != 1 {
+		t.Fatalf("want exactly 1 peer (header/iface rows skipped), got %d: %+v", len(modernStatuses), modernStatuses)
+	}
+	if _, ok := modernStatuses["PEERFRESH"]; !ok {
+		t.Fatalf("real peer missing: %+v", modernStatuses)
+	}
+	if _, ok := modernStatuses["public key"]; ok {
+		t.Fatal("peer header parsed as a fake peer named \"public key\"")
+	}
 }
 
 func TestGetPeerStatuses_DegenerateInput(t *testing.T) {

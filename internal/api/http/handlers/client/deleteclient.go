@@ -42,7 +42,21 @@ func DeleteClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go serverservice.AutoRestartIfEnabled(int(client.ServerID))
+	// Remove the peer from the running interface live (wg syncconf) when
+	// auto-apply is on. The DB row is already gone, so a failed apply keeps
+	// the 200 but tells the operator a restart is needed.
+	message := "Client deleted. Change will be applied when the server is restarted"
+	if result, err := serverservice.ApplyClientChanges(int(client.ServerID)); err != nil {
+		log.Printf("Client deleted but live apply failed: %v", err)
+		message = "Client deleted, but removing it from the running server failed — the server may be stopped; start or restart it to apply"
+	} else {
+		switch result {
+		case serverservice.ApplySynced:
+			message = "Client deleted. Removed from the running server without restarting it"
+		case serverservice.ApplyRestarted:
+			message = "Client deleted. Applied, but the change required restarting the server (route change)"
+		}
+	}
 
-	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Success", nil)
+	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, message, nil)
 }

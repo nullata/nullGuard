@@ -13,6 +13,8 @@ docker-image-build.sh
 .env
 integration-tests
 .github
+.claude
+.codex
 .vessel
 .vessel_*/
 *.db

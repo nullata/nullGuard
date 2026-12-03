@@ -216,7 +216,7 @@ curl -X POST http://localhost:8080/api/v1/create-client \
 
 The response includes a ready-to-use WireGuard configuration in the `data.config` field.
 
-6. Restart the server to apply the new client configuration:
+6. If the server is running and **Auto-apply** is enabled for it (the `autoRestart` toggle, via the web UI or `toggle-auto-restart`), the new peer is applied to the live interface immediately with `wg syncconf` — no restart, and nobody else's tunnel drops. Otherwise, restart the server to apply the new client configuration:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/restart-server \
@@ -249,7 +249,7 @@ nullGuard manages WireGuard configurations through a server-client model:
 - Servers must be **stopped** before updating or deleting
 - Servers must be **running** to restart them
 
-**Client changes require server restart**: When you add, update, or delete a client, the server's WireGuard configuration file needs to be regenerated with the new peer list. Changes take effect only after restarting the server (via `restart-server` endpoint or the web UI).
+**Client changes apply live (auto-apply)**: When you add, update, or delete a client, the server's WireGuard configuration file is regenerated from the database. If the server is running and the **Auto-apply** toggle is on for it, the change is pushed to the live interface with `wg syncconf` — peers are added/updated/removed atomically without dropping existing handshakes, so other users' tunnels are untouched. Changes to a client's `exposedLans` fall back to a full restart, because those CIDRs need kernel routes that only `wg-quick` manages. With auto-apply off (or the server stopped), changes take effect at the next restart (via `restart-server` endpoint or the web UI). The database is the source of truth: out-of-band changes made with `wg set` (peers, listen port) are reverted by the next apply.
 
 **Authentication for destructive operations**: Endpoints that deploy, stop, restart, or delete servers require both `serverId` and the server's `interfaceName` for verification. This prevents accidental operations on the wrong server.
 
