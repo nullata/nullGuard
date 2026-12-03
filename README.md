@@ -958,18 +958,21 @@ When you create, update, or delete a client, the change is saved to the database
 
 ---
 
-**After updating nullGuard, the container is up but clients can't connect or keep dropping**
+**After updating nullGuard, clients connect but no traffic gets through**
 
-After pulling a new image and recreating the container, nullGuard can look healthy (the web UI loads and servers show as running) while clients fail to connect or their connections keep dropping.
+This happens when the nullGuard container is attached to more than one Docker network. Each time the container is created (for example after pulling a new image), Docker can assign the interface names `eth0` and `eth1` in a different order. The server's PostUp/PostDown rules store the interface name from when the server was created, e.g. `-o eth0`. When the main network comes up under the other name, the masquerade rule no longer matches: clients still connect, but traffic through the server gets no replies. A cold start only changes the order again, so it may or may not help.
 
-**Solution**: Do a cold start instead of updating in place:
+**Solution**: Masquerade by the VPN subnet instead of an interface name, so the rule works whatever the interfaces are called:
 
-1. Stop every WireGuard server in the web UI (or with `POST /api/v1/stop-server`).
-2. Stop the container: `docker compose down`.
-3. Update and start it again: `docker compose pull && docker compose up -d`.
-4. Start the servers again from the web UI (or with `POST /api/v1/deploy-server`), unless `AUTO_START_SERVERS=true` starts them for you.
+1. Stop the server.
+2. In the server's PostUp and PostDown, replace `-o eth0` in the `MASQUERADE` lines with `-s <VPN subnet>`, for example:
+   ```
+   PostUp = iptables -t nat -A POSTROUTING -s 10.252.0.0/24 -j MASQUERADE
+   PostDown = iptables -t nat -D POSTROUTING -s 10.252.0.0/24 -j MASQUERADE
+   ```
+3. Start the server again.
 
-If clients still can't connect, repeat the steps and make sure nothing is left running in between: `docker compose ps` should list no nullGuard container after step 2.
+Containers on a single network are not affected.
 
 ---
 
