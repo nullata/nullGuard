@@ -53,13 +53,13 @@ func UpdateClient(w http.ResponseWriter, r *http.Request) {
 	message := "Client updated. Changes will be applied after the server is restarted"
 	if result, err := serverservice.ApplyClientChanges(int(newClient.ServerID)); err != nil {
 		log.Printf("Client updated but live apply failed: %v", err)
-		message = "Client updated, but applying it to the running server failed — the server may be stopped; start or restart it to apply"
+		message = "Client updated, but applying it to the running server failed; check the server logs and restart the server to apply"
 	} else {
 		switch result {
 		case serverservice.ApplySynced:
 			message = "Client updated. Applied to the running server without restarting it"
 		case serverservice.ApplyRestarted:
-			message = "Client updated. Applied, but the change required restarting the server (route change)"
+			message = "Client updated. Applied via a full server restart"
 		}
 	}
 

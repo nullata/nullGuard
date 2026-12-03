@@ -109,16 +109,16 @@ func CreateClient(w http.ResponseWriter, r *http.Request) {
 	// reflect whether the change is actually live; the DB row is committed
 	// either way, so this stays a 200 success. Runs before the client-config
 	// step below because the row exists even if config generation fails.
-	applyMsg := ". Client created. Change will be applied when the server is restarted"
+	applyMsg := ". Change will be applied when the server is restarted"
 	if result, err := serverservice.ApplyClientChanges(*serverID); err != nil {
 		log.Printf("Client created but live apply failed: %v", err)
-		applyMsg = ". Client created, but applying it to the running server failed — the server may be stopped; start or restart it to apply"
+		applyMsg = ", but applying it to the running server failed; check the server logs and restart the server to apply"
 	} else {
 		switch result {
 		case serverservice.ApplySynced:
 			applyMsg = ". Applied to the running server without restarting it"
 		case serverservice.ApplyRestarted:
-			applyMsg = ". Applied, but the change required restarting the server (route change)"
+			applyMsg = ". Applied via a full server restart"
 		}
 	}
 

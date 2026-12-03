@@ -63,12 +63,10 @@ func TestGetPeerStatuses_Parsing(t *testing.T) {
 		t.Fatalf("never-handshaked peer mis-parsed: %+v", never)
 	}
 
-	// Modern wireguard-tools dumps prepend a "private key" header and a
-	// 4-field interface row BEFORE the peer header (the old shape starts
-	// straight with the iface row at line 0, which the skip above covers).
-	// None of those rows may parse as a peer.
+	// Defensive: wireguard-tools prints no header rows, but if one ever
+	// appears after the interface row it must not parse as a peer named
+	// "public key".
 	modern := strings.Join([]string{
-		"private key\tpre-shared key\tlistening port\tlisten port fwmark",
 		"aAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\tPUBKEY\t51820\toff",
 		header,
 		wgDumpLine("PEERFRESH", "", "1.2.3.4:5678", "10.8.0.2/32", recent, 1000, 2000),

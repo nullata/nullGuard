@@ -372,9 +372,8 @@ func GetPeerStatuses(interfaceName string) map[string]PeerStatus {
 		if len(fields) < 7 {
 			continue
 		}
-		// newer wireguard-tools prefix the peer rows with a "public key"
-		// column header (8 fields) — skip it so it is not parsed as a
-		// peer literally named "public key"
+		// defensive: wireguard-tools prints no header rows, but never
+		// parse one as a peer literally named "public key"
 		if fields[0] == "public key" {
 			continue
 		}
@@ -540,18 +539,17 @@ func AutoStartServers() {
 }
 
 // peerAllowedIPsFromDump returns the AllowedIPs currently configured on each
-// live peer of the interface, from `wg show <iface> dump`. The real dump is
-// not just peer rows: it starts with an interface header ("private key...")
-// and an interface row (4 fields: priv, pub, port, fwmark), then a second
-// header row ("public key...") before the 8-field peer rows. Both header
-// rows and the interface row must be skipped by content, not position, or
-// they parse as fake peers (the interface row's fwmark field "off" and the
-// header's literal "allowed ips" would poison the route classifier). Field
-// 3 of a peer row is its space-separated AllowedIPs list.
+// live peer of the interface, from `wg show <iface> dump`. The dump is one
+// interface row (4 tab-separated fields: private key, public key, listen
+// port, fwmark) followed by one 8-field row per peer. Field 3 of a peer row
+// is its AllowedIPs list, COMMA-separated with no spaces
+// ("10.0.0.2/32,192.168.5.0/24"), or "(none)" when the peer has none.
+// wireguard-tools prints no header rows; the "public key" skip below is
+// purely defensive and costs nothing.
 //
-// It fails closed: any row that is neither header-shaped nor a full peer
-// row makes the whole read an error, because the caller uses the result to
-// decide whether a live syncconf could strand kernel routes — an
+// It fails closed: any row that is neither the interface row nor a full
+// peer row makes the whole read an error, because the caller uses the
+// result to decide whether a live syncconf could strand kernel routes — an
 // incomplete picture must fall back to the full restart.
 func peerAllowedIPsFromDump(interfaceName string) (map[string][]string, error) {
 	out, err := execWgShowDump(interfaceName)
@@ -567,23 +565,32 @@ func peerAllowedIPsFromDump(interfaceName string) (map[string][]string, error) {
 		fields := strings.Split(line, "\t")
 		switch {
 		case len(fields) == 4:
-			// interface row (priv, pub, port, fwmark) or the "private
-			// key" header with the same column count: expected, skip
+			// interface row (priv, pub, port, fwmark): expected, skip
 		case len(fields) >= 8 && fields[0] == "public key":
-			// peer column header: expected, skip
+			// defensive: not emitted by wireguard-tools, but a header row
+			// must never be parsed as a peer
 		case len(fields) >= 8:
-			// a peer with no AllowedIPs prints "(none)" in the allowed-ips
-			// column — that is an empty list, not an unparseable CIDR
-			ips := strings.Fields(fields[3])
-			if len(ips) == 1 && ips[0] == "(none)" {
-				ips = nil
-			}
-			peers[fields[0]] = ips
+			peers[fields[0]] = splitAllowedIPs(fields[3])
 		default:
 			return nil, fmt.Errorf("wg show %s dump: unexpected line %d (%q)", interfaceName, i, line)
 		}
 	}
 	return peers, nil
+}
+
+// splitAllowedIPs splits a dump allowed-ips field into bare CIDRs. wg
+// separates entries with commas; whitespace is tolerated too. A peer with no
+// AllowedIPs prints "(none)", which is an empty list, not an unparseable
+// CIDR (that would permanently differ from the desired set and force a
+// restart on every apply).
+func splitAllowedIPs(field string) []string {
+	ips := strings.FieldsFunc(field, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t'
+	})
+	if len(ips) == 1 && ips[0] == "(none)" {
+		return nil
+	}
+	return ips
 }
 
 // uncoveredCidrs returns the set of AllowedIPs CIDRs wg-quick would have
@@ -646,6 +653,25 @@ func prefixLen(ipNet *net.IPNet) int {
 	return ones
 }
 
+// ApplyResult describes how a client change reached the running server.
+type ApplyResult int
+
+const (
+	// ApplyNone: no interface operation happened (auto-apply off, the
+	// interface is stopped, or the apply was skipped because the server
+	// row changed underneath us). The DB row is still saved; the change
+	// lands at the next start/restart.
+	ApplyNone ApplyResult = iota
+	// ApplySynced: peers updated live via `wg syncconf` — no handshakes
+	// were dropped.
+	ApplySynced
+	// ApplyRestarted: the interface went through a full wg-quick
+	// stop/start — because the change needed kernel routes only wg-quick
+	// manages, or as the fallback when the live peer state could not be
+	// read or syncconf failed. The change is live, but all tunnels bounced.
+	ApplyRestarted
+)
+
 // ApplyClientChanges applies client create/update/delete changes to a
 // running interface without dropping anyone's tunnel — the headline of the
 // live-peer-sync feature, replacing the old AutoRestartIfEnabled full
@@ -659,7 +685,7 @@ func prefixLen(ipNet *net.IPNet) int {
 // applied via `wg syncconf`, which adds/updates/removes peers atomically
 // while existing handshakes, addresses, and iptables state survive.
 //
-// Two fallbacks keep the dangerous edges contained:
+// Fallbacks keep the dangerous edges contained:
 //   - syncconf never touches kernel routes, so if the set of AllowedIPs
 //     CIDRs outside the interface subnet changes (a client's exposedLans
 //     added/removed), the change instead goes through the full wg-quick
@@ -667,29 +693,13 @@ func prefixLen(ipNet *net.IPNet) int {
 //   - syncconf silently REMOVES every peer missing from the payload, so if
 //     the peer picture cannot be read reliably (dump failure) the safe
 //     full restart runs instead. Conf generation/fetch errors abort before
-//     any exec — an empty client list caused by an error must never sync.
+//     any exec — an empty client list caused by an error must never sync;
+//   - if syncconf itself fails on the (known-active) interface, the full
+//     restart runs so the change is still applied.
 //
-// applied=false with a nil error means the flag is off or the interface is
+// ApplyNone with a nil error means the flag is off or the interface is
 // down: the DB change is committed and will take effect at the next
 // restart. Errors are returned for the handler to surface in its message.
-// ApplyResult describes how a client change reached the running server.
-type ApplyResult int
-
-const (
-	// ApplyNone: no interface operation happened (auto-apply off, the
-	// interface is stopped, or the apply was skipped because the server
-	// row changed underneath us). The DB row is still saved; the change
-	// lands at the next start/restart.
-	ApplyNone ApplyResult = iota
-	// ApplySynced: peers updated live via `wg syncconf` — no handshakes
-	// were dropped.
-	ApplySynced
-	// ApplyRestarted: the change needed new/removed kernel routes that
-	// only wg-quick manages, so the interface went through a full
-	// stop/start. The change is live, but all tunnels bounced.
-	ApplyRestarted
-)
-
 func ApplyClientChanges(serverID int) (ApplyResult, error) {
 	server, err := GetServerByID(serverID)
 	if err != nil {
@@ -767,10 +777,9 @@ func ApplyClientChanges(serverID int) (ApplyResult, error) {
 
 		desired := make(map[string][]string, len(clients))
 		for _, c := range clients {
-			// peerAllowedIPs joins with ", " — replace the commas so
-			// Fields yields bare CIDRs (a trailing comma would make
-			// ParseCIDR fail and force a needless bounce)
-			desired[c.PublicKey] = strings.Fields(strings.ReplaceAll(peerAllowedIPs(c), ",", " "))
+			// same splitter as the live side, so both sets are built
+			// from bare CIDRs (peerAllowedIPs joins with ", ")
+			desired[c.PublicKey] = splitAllowedIPs(peerAllowedIPs(c))
 		}
 
 		if !sameCidrSet(uncoveredCidrs(server, live), uncoveredCidrs(server, desired)) {
@@ -783,7 +792,19 @@ func ApplyClientChanges(serverID int) (ApplyResult, error) {
 		}
 
 		if stderr, err := execWgSyncConf(server.InterfaceName, wgOnly); err != nil {
-			return fmt.Errorf("failed to sync peers on %s: %s", server.InterfaceName, strings.TrimSpace(stderr))
+			// The interface is known active (checked under this lock), so
+			// a syncconf failure means the tool itself misbehaved (e.g. an
+			// old wireguard-tools without syncconf). Fall back to the full
+			// restart rather than leave the change unapplied, as the
+			// pre-1.6.0 auto-restart would have applied it.
+			log.Printf("Live sync for %s: syncconf failed (%v: %s); falling back to full restart",
+				server.InterfaceName, err, strings.TrimSpace(stderr))
+			if rerr := restartServer(server); rerr != nil {
+				return fmt.Errorf("syncconf on %s failed (%s) and fallback restart failed: %w",
+					server.InterfaceName, strings.TrimSpace(stderr), rerr)
+			}
+			result = ApplyRestarted // change is live via the bounce
+			return nil
 		}
 		result = ApplySynced
 		return nil

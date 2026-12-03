@@ -42,28 +42,27 @@ func seedClient(t *testing.T, srvID uint, name, pubkey, addr string, exposedLans
 	}
 }
 
-// real dump shapes vary by wireguard-tools version: modern releases emit a
-// "private key" header, the 4-field interface row, a "public key" header,
-// then 8-field peer rows; older releases (verified on this dev WSL's wg)
-// emit NO headers — just the interface row then peer rows. Both must parse.
-const dumpIfaceHeader = "private key\tpre-shared key\tlistening port\tlisten port fwmark"
-const dumpPeerHeader = "public key\tpre-shared key\tendpoint\tallowed ips\thandshake\treceived\ttransferred\tpersistent keepalive"
+// Real `wg show <iface> dump` shape (verified against wireguard-tools
+// v1.0.20250521): one 4-field interface row (private key, public key, listen
+// port, fwmark), then one 8-field row per peer (public key, preshared key,
+// endpoint, allowed ips, latest handshake, rx, tx, persistent keepalive).
+// No header rows. Allowed IPs are COMMA-separated with no spaces.
 const dumpIfaceRow = "aAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\tpubkey\t51820\toff"
 
-// liveDump builds a modern-shape dump from pubkey -> allowed CIDR entries.
-func liveDump(entries map[string][]string) string {
-	lines := []string{dumpIfaceHeader, dumpIfaceRow, dumpPeerHeader}
-	for pub, cidrs := range entries {
-		lines = append(lines, fmt.Sprintf("%s\t\t(none)\t%s\t0\t0\t0\t", pub, strings.Join(cidrs, " ")))
+// dumpPeerRow renders one peer row exactly as wg prints it.
+func dumpPeerRow(pub string, cidrs []string) string {
+	ips := strings.Join(cidrs, ",")
+	if ips == "" {
+		ips = "(none)"
 	}
-	return strings.Join(lines, "\n") + "\n"
+	return fmt.Sprintf("%s\t(none)\t(none)\t%s\t0\t0\t0\toff", pub, ips)
 }
 
-// liveDumpOldShape: no header rows, interface row first (old wg releases).
-func liveDumpOldShape(entries map[string][]string) string {
+// liveDump builds a real-shape dump from pubkey -> allowed CIDR entries.
+func liveDump(entries map[string][]string) string {
 	lines := []string{dumpIfaceRow}
 	for pub, cidrs := range entries {
-		lines = append(lines, fmt.Sprintf("%s\t\t(none)\t%s\t0\t0\t0\t", pub, strings.Join(cidrs, " ")))
+		lines = append(lines, dumpPeerRow(pub, cidrs))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -349,38 +348,37 @@ func keysOf(m map[string]bool) []string {
 	return out
 }
 
-// peerAllowedIPsFromDump must fail closed on malformed input: the caller
-// treats the error as "restart instead of sync". Dump shape varies by
-// wireguard-tools version — modern has two header rows plus an interface
-// row, old releases (observed on a WSL dev box with wg 1.0.x/older-tools)
-// have no headers at all; both real shapes must parse, and interface
-// rows/headers must never be mistaken for peers (their fields would
-// poison the route classifier).
+// peerAllowedIPsFromDump must parse the real dump shape (comma-separated
+// allowed IPs, interface row skipped) and fail closed on malformed input:
+// the caller treats the error as "restart instead of sync".
 func TestPeerAllowedIPsFromDump(t *testing.T) {
-	t.Run("modern shape: parses allowed ips, skips headers", func(t *testing.T) {
-		stubLiveDump(t, liveDump(map[string][]string{"pub": {"10.240.0.5/32", "192.168.5.0/24"}}), nil)
-		got, err := peerAllowedIPsFromDump("wg9")
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		if len(got) != 1 || len(got["pub"]) != 2 {
-			t.Fatalf("bad parse (interface/header rows counted as peers?): %+v", got)
-		}
-	})
-	t.Run("old shape without headers parses", func(t *testing.T) {
-		stubLiveDump(t, liveDumpOldShape(map[string][]string{
+	t.Run("real shape: comma-separated allowed ips, interface row skipped", func(t *testing.T) {
+		stubLiveDump(t, liveDump(map[string][]string{
 			"pub1": {"10.240.0.5/32"},
-			"pub2": {"192.168.5.0/24", "10.240.0.6/32"},
+			"pub2": {"10.240.0.6/32", "192.168.5.0/24"},
 		}), nil)
 		got, err := peerAllowedIPsFromDump("wg9")
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
 		if len(got) != 2 {
-			t.Fatalf("want 2 peers, interface row skipped: %+v", got)
+			t.Fatalf("want 2 peers (interface row skipped): %+v", got)
 		}
-		if len(got["pub2"]) != 2 {
-			t.Fatalf("allowed ips mis-parsed: %+v", got)
+		// #24: a multi-CIDR peer must yield separate CIDRs, not one
+		// unparseable "a,b" token
+		if want := []string{"10.240.0.6/32", "192.168.5.0/24"}; strings.Join(got["pub2"], " ") != strings.Join(want, " ") {
+			t.Fatalf("allowed ips mis-split: got %q, want %q", got["pub2"], want)
+		}
+	})
+	t.Run("defensive header row is skipped", func(t *testing.T) {
+		header := "public key\tpreshared key\tendpoint\tallowed ips\tlatest handshake\ttransfer-rx\ttransfer-tx\tpersistent keepalive"
+		stubLiveDump(t, dumpIfaceRow+"\n"+header+"\n"+dumpPeerRow("pub", []string{"10.240.0.5/32"})+"\n", nil)
+		got, err := peerAllowedIPsFromDump("wg9")
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if _, bad := got["public key"]; bad || len(got) != 1 {
+			t.Fatalf("header parsed as a peer: %+v", got)
 		}
 	})
 	t.Run("exec error propagates", func(t *testing.T) {
@@ -396,13 +394,10 @@ func TestPeerAllowedIPsFromDump(t *testing.T) {
 		}
 	})
 	t.Run("(none) allowed-ips parses as empty list", func(t *testing.T) {
-		// wg prints "(none)" when a peer has no AllowedIPs (e.g. a
-		// duplicated CIDR moved to a later peer, or an out-of-band edit).
-		// Parsing it as an unparseable CIDR would permanently differ from
-		// the desired set and bounce every apply.
-		dump := dumpIfaceHeader + "\n" + dumpIfaceRow + "\n" + dumpPeerHeader + "\n" +
-			"livePub\t\t(none)\t(none)\t0\t0\t0\t\n"
-		stubLiveDump(t, dump, nil)
+		// wg prints "(none)" when a peer has no AllowedIPs. Parsing it as
+		// an unparseable CIDR would permanently differ from the desired
+		// set and bounce every apply.
+		stubLiveDump(t, liveDump(map[string][]string{"livePub": nil}), nil)
 		got, err := peerAllowedIPsFromDump("wg9")
 		if err != nil {
 			t.Fatalf("parse: %v", err)
@@ -411,6 +406,36 @@ func TestPeerAllowedIPsFromDump(t *testing.T) {
 			t.Fatalf(`"(none)" must be an empty list: %+v`, got)
 		}
 	})
+}
+
+// #24 regression: with an exposed-LAN client already live (multi-CIDR peer
+// row, comma-separated in the dump), adding a plain in-subnet client changes
+// no routes and must sync live. Before the fix the live LAN peer parsed as
+// one unparseable "a,b" token and every apply bounced the interface.
+func TestApplyClientChanges_ExistingExposedLanStillSyncs(t *testing.T) {
+	f := setupExecTest(t)
+	f.setActive("wg9")
+	stubLiveDump(t, liveDump(map[string][]string{
+		"lanPub": {"10.240.0.5/32", "192.168.5.0/24"},
+	}), nil)
+
+	srv := testServer("wg9")
+	srv.AutoRestart = true
+	createServerRow(t, &srv)
+	lans := "192.168.5.0/24"
+	seedClient(t, srv.ID, "lan", "lanPub", "10.240.0.5/32", &lans)
+	seedClient(t, srv.ID, "plain", "plainPub", "10.240.0.6/32", nil)
+
+	result, err := ApplyClientChanges(int(srv.ID))
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if result != ApplySynced {
+		t.Fatalf("result=%v, want ApplySynced (no route changed)", result)
+	}
+	if n := f.countOf("down", "wg9") + f.countOf("up", "wg9"); n != 0 {
+		t.Fatalf("must not bounce, got %d wg-quick calls (seq: %v)", n, f.sequence())
+	}
 }
 
 // Non-canonical DB CIDRs must not poison the classifier: the DB keeps
@@ -523,12 +548,12 @@ func TestApplyClientChanges_DumpFailureFallsBackToRestart(t *testing.T) {
 	}
 }
 
-// (g) syncconf failure: error propagates to the handler; conf is still
-// regenerated.
-func TestApplyClientChanges_SyncFailurePropagatesAndConfWritten(t *testing.T) {
+// (g) syncconf failure (#27): fall back to the full restart so the change
+// is still applied; the conf is regenerated either way.
+func TestApplyClientChanges_SyncFailureFallsBackToRestart(t *testing.T) {
 	f := setupExecTest(t)
 	f.setActive("wg9")
-	stubLiveDump(t, liveDump(map[string][]string{"c": {"10.240.0.5/32"}}), nil)
+	stubLiveDump(t, liveDump(map[string][]string{"pub": {"10.240.0.5/32"}}), nil)
 	f.setSyncErr(errors.New("exit status 1"))
 
 	srv := testServer("wg9")
@@ -537,17 +562,55 @@ func TestApplyClientChanges_SyncFailurePropagatesAndConfWritten(t *testing.T) {
 	seedClient(t, srv.ID, "c", "pub", "10.240.0.5/32", nil)
 
 	result, err := ApplyClientChanges(int(srv.ID))
-	if err == nil {
-		t.Fatal("syncconf failure must surface")
+	if err != nil {
+		t.Fatalf("apply: %v", err)
 	}
-	if result != ApplyNone {
-		t.Fatalf("result=%v despite sync error, want ApplyNone", result)
+	if result != ApplyRestarted {
+		t.Fatalf("result=%v, want ApplyRestarted (fallback applied the change)", result)
 	}
-	if !strings.Contains(err.Error(), "sync wg9") && !strings.Contains(err.Error(), "wg9") {
-		t.Fatalf("error should name the interface: %v", err)
+	if n := f.countOf("sync", "wg9"); n != 1 {
+		t.Fatalf("expected the one failed syncconf, got %d (seq: %v)", n, f.sequence())
+	}
+	if f.countOf("down", "wg9") != 1 || f.countOf("up", "wg9") != 1 {
+		t.Fatalf("expected one down+up fallback restart (seq: %v)", f.sequence())
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("WG_SERVER_CONF_PATH"), "wg9.conf")); err != nil {
-		t.Fatalf("conf should still be regenerated on sync failure: %v", err)
+		t.Fatalf("conf should be regenerated: %v", err)
+	}
+}
+
+// (g2) syncconf failure AND fallback restart failure: the error surfaces to
+// the handler, naming the interface.
+func TestApplyClientChanges_SyncAndRestartFailureSurfaces(t *testing.T) {
+	f := setupExecTest(t)
+	f.setActive("wg9")
+	stubLiveDump(t, liveDump(map[string][]string{"pub": {"10.240.0.5/32"}}), nil)
+	f.setSyncErr(errors.New("exit status 1"))
+
+	// wg-quick down succeeds (via the fake), up fails
+	fakeQuick := execWgQuick
+	execWgQuick = func(args ...string) (string, error) {
+		if len(args) > 0 && args[0] == "up" {
+			return "fake: up failure", errors.New("exit status 1")
+		}
+		return fakeQuick(args...)
+	}
+	t.Cleanup(func() { execWgQuick = fakeQuick })
+
+	srv := testServer("wg9")
+	srv.AutoRestart = true
+	createServerRow(t, &srv)
+	seedClient(t, srv.ID, "c", "pub", "10.240.0.5/32", nil)
+
+	result, err := ApplyClientChanges(int(srv.ID))
+	if err == nil {
+		t.Fatal("sync + restart failure must surface")
+	}
+	if result != ApplyNone {
+		t.Fatalf("result=%v despite failure, want ApplyNone", result)
+	}
+	if !strings.Contains(err.Error(), "wg9") {
+		t.Fatalf("error should name the interface: %v", err)
 	}
 }
 

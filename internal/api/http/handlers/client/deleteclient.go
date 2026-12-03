@@ -48,13 +48,13 @@ func DeleteClient(w http.ResponseWriter, r *http.Request) {
 	message := "Client deleted. Change will be applied when the server is restarted"
 	if result, err := serverservice.ApplyClientChanges(int(client.ServerID)); err != nil {
 		log.Printf("Client deleted but live apply failed: %v", err)
-		message = "Client deleted, but removing it from the running server failed — the server may be stopped; start or restart it to apply"
+		message = "Client deleted, but removing it from the running server failed; check the server logs and restart the server to apply"
 	} else {
 		switch result {
 		case serverservice.ApplySynced:
 			message = "Client deleted. Removed from the running server without restarting it"
 		case serverservice.ApplyRestarted:
-			message = "Client deleted. Applied, but the change required restarting the server (route change)"
+			message = "Client deleted. Applied via a full server restart"
 		}
 	}
 
