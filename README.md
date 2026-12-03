@@ -48,8 +48,8 @@ FLUSH PRIVILEGES;
 | `ENV` | Set to `production` for secure session cookies (HTTPS) | _(empty)_ |
 | `WG_SERVER_DEFAULT_NAME` | Default name for new servers | _(empty)_ |
 | `WG_SERVER_DEFAULT_ADDR` | Default address for new servers | _(empty)_ |
-| `WG_SERVER_DEFAULT_PORT` | Default port for new servers | _(empty)_ |
-| `WG_SERVER_DEFAULT_KEEPALIVE` | Default client keepalive for new servers (0-600 seconds) | _(empty)_ |
+| `WG_SERVER_DEFAULT_PORT` | Default port for new servers. Unset or invalid: logs a warning and uses the default | `51820` |
+| `WG_SERVER_DEFAULT_KEEPALIVE` | Default client keepalive for new servers (0-600 seconds). Unset or invalid: logs a warning and uses the default | `30` |
 | `WG_SERVER_DEFAULT_COMMENT` | Default comment for new servers | _(empty)_ |
 | `WG_SERVER_DEFAULT_SUPERNET` | Default supernet CIDR for new servers | _(empty)_ |
 | `WG_CLIENT_DEFAULT_NAME` | Default name for new clients | _(empty)_ |

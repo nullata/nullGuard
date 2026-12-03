@@ -24,6 +24,7 @@ Headline: client changes apply to a running server without dropping anyone's tun
 - **Servers with an exposed-LAN client restarted on every client change** ([#24](../../issues/24)): `wg show dump` separates a peer's allowed IPs with commas, but the route check split them on whitespace, so any multi-CIDR peer looked like a changed route and every apply took the full-restart path. Allowed IPs are now split on commas; test fixtures use the real dump format.
 - **Duplicated "Client created" in the create-client response** ([#25](../../issues/25)) when the change was not applied live.
 - **Misleading apply-failure message** ([#26](../../issues/26)): it suggested the server might be stopped, which can't cause that error; it now points to the server logs.
+- **Opening Create Server could shut nullGuard down** ([#31](../../issues/31)): with `WG_SERVER_DEFAULT_PORT` or `WG_SERVER_DEFAULT_KEEPALIVE` unset or not a number, the page made the whole process exit, taking the UI and API down for everyone until a restart. Both are optional: an unset or invalid value now logs a warning and uses the default (`51820` and `30`, as in `docker-compose.yml`).
 - Corrected comments/test fixtures that described `wg show dump` header rows wireguard-tools doesn't emit, and dropped an unneeded `wg-quick strip` check from the Docker build ([#28](../../issues/28)).
 
 ## [1.5.0] - 2026-10-02
