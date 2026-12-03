@@ -803,7 +803,7 @@ Content-Type: application/json
 
 #### Toggle Auto-Restart
 
-Enables or disables automatic server restart when clients are created, updated, or deleted. When enabled, the server will automatically regenerate its configuration and restart after any client modification (only if the server is currently active).
+Enables or disables auto-apply of client changes. When enabled and the server is running, client create/update/delete is applied to the live interface with `wg syncconf` without dropping other peers' tunnels; changes to a client's `exposedLans` (which need kernel routes) fall back to a full restart. When disabled, client changes take effect at the next restart.
 
 ```
 POST /api/v1/toggle-auto-restart
