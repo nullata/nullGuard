@@ -13,6 +13,13 @@ PostDown = iptables -D FORWARD -o %i -j ACCEPT
 PostDown = iptables -t nat -D POSTROUTING -o eth0 -j MASQUERADE</code></pre>
 <hr>
 
+<h6>Container on multiple Docker networks</h6>
+<p>If the nullGuard container is attached to more than one Docker network, Docker can swap the names <code>eth0</code> and <code>eth1</code> each time the container is recreated (for example after an update). A rule bound to <code>-o eth0</code> then stops matching: clients still connect, but no traffic gets through the server. Masquerade by the VPN subnet instead, so the rule doesn't depend on the interface name.</p>
+<p>Example (replace the subnet with the server's VPN subnet):</p>
+<pre><code>PostUp = iptables -t nat -A POSTROUTING -s 10.252.0.0/24 -j MASQUERADE
+PostDown = iptables -t nat -D POSTROUTING -s 10.252.0.0/24 -j MASQUERADE</code></pre>
+<hr>
+
 <h6>LAN access only</h6>
 <p>VPN clients can reach a LAN through the server, but this does not intentionally turn the VPN into an internet gateway.</p>
 <p>Example:</p>

@@ -952,9 +952,27 @@ The `restart-server` endpoint requires the server to be running.
 
 **Client changes not taking effect**
 
-When you create, update, or delete a client, the changes are saved to the database but won't take effect until the server's WireGuard configuration is regenerated and the interface is restarted.
+When you create, update, or delete a client, the change is saved to the database. It reaches the running interface right away only if the server's **Auto-apply** toggle is on; otherwise it takes effect at the next restart.
 
-**Solution**: After modifying clients, restart the server using `POST /api/v1/restart-server`.
+**Solution**: Turn on Auto-apply for the server (web UI or `POST /api/v1/toggle-auto-restart`), or restart the server using `POST /api/v1/restart-server`.
+
+---
+
+**After updating nullGuard, clients connect but no traffic gets through**
+
+This happens when the nullGuard container is attached to more than one Docker network. Each time the container is created (for example after pulling a new image), Docker can assign the interface names `eth0` and `eth1` in a different order. The server's PostUp/PostDown rules store the interface name from when the server was created, e.g. `-o eth0`. When the main network comes up under the other name, the masquerade rule no longer matches: clients still connect, but traffic through the server gets no replies. A cold start only changes the order again, so it may or may not help.
+
+**Solution**: Masquerade by the VPN subnet instead of an interface name, so the rule works whatever the interfaces are called:
+
+1. Stop the server.
+2. In the server's PostUp and PostDown, replace `-o eth0` in the `MASQUERADE` lines with `-s <VPN subnet>`, for example:
+   ```
+   PostUp = iptables -t nat -A POSTROUTING -s 10.252.0.0/24 -j MASQUERADE
+   PostDown = iptables -t nat -D POSTROUTING -s 10.252.0.0/24 -j MASQUERADE
+   ```
+3. Start the server again.
+
+Containers on a single network are not affected.
 
 ---
 
