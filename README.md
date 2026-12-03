@@ -952,9 +952,24 @@ The `restart-server` endpoint requires the server to be running.
 
 **Client changes not taking effect**
 
-When you create, update, or delete a client, the changes are saved to the database but won't take effect until the server's WireGuard configuration is regenerated and the interface is restarted.
+When you create, update, or delete a client, the change is saved to the database. It reaches the running interface right away only if the server's **Auto-apply** toggle is on; otherwise it takes effect at the next restart.
 
-**Solution**: After modifying clients, restart the server using `POST /api/v1/restart-server`.
+**Solution**: Turn on Auto-apply for the server (web UI or `POST /api/v1/toggle-auto-restart`), or restart the server using `POST /api/v1/restart-server`.
+
+---
+
+**After updating nullGuard, the container is up but clients can't connect or keep dropping**
+
+After pulling a new image and recreating the container, nullGuard can look healthy (the web UI loads and servers show as running) while clients fail to connect or their connections keep dropping.
+
+**Solution**: Do a cold start instead of updating in place:
+
+1. Stop every WireGuard server in the web UI (or with `POST /api/v1/stop-server`).
+2. Stop the container: `docker compose down`.
+3. Update and start it again: `docker compose pull && docker compose up -d`.
+4. Start the servers again from the web UI (or with `POST /api/v1/deploy-server`), unless `AUTO_START_SERVERS=true` starts them for you.
+
+If clients still can't connect, repeat the steps and make sure nothing is left running in between: `docker compose ps` should list no nullGuard container after step 2.
 
 ---
 
