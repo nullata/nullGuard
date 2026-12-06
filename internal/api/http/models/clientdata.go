@@ -23,4 +23,6 @@ type RawClientData struct {
 	LastHandshake      int64       `json:"lastHandshake"`
 	TransferRx         int64       `json:"transferRx"`
 	TransferTx         int64       `json:"transferTx"`
+	Disabled           bool        `json:"disabled"`
+	DisabledAt         string      `json:"disabledAt"` // RFC3339 when disabled, "" when enabled
 }

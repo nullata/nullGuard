@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"nullguard/internal/api/http/middleware"
 	"nullguard/internal/api/http/models"
@@ -226,6 +227,10 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 
 	for _, client := range clients {
 		status := peerStatuses[client.PublicKey]
+		disabledAt := ""
+		if client.DisabledAt != nil {
+			disabledAt = client.DisabledAt.UTC().Format(time.RFC3339)
+		}
 		rawClients = append(rawClients, models.RawClientData{
 			ID:            json.Number(fmt.Sprintf("%d", client.ID)),
 			Name:          client.Name,
@@ -237,6 +242,8 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 			LastHandshake: status.LastHandshake,
 			TransferRx:    status.TransferRx,
 			TransferTx:    status.TransferTx,
+			Disabled:      client.IsDisabled(),
+			DisabledAt:    disabledAt,
 		})
 	}
 
@@ -297,6 +304,27 @@ func GetPeerExposedLans(server domain.Server, excludeClientID uint) ([]string, e
 		}
 	}
 	return out, nil
+}
+
+// SetClientDisabled enables/disables a client (single-column update only
+// — a concurrent full-row edit can never clobber the flag). Callers then
+// push the change to a running interface with
+// serverservice.ApplyClientChangesForced, mirroring how the
+// create/update/delete handlers chain ApplyClientChanges after the DB
+// write. Disabling is a revoke action, so the forced variant is used:
+// "disabled" must not wait for the AutoRestart flag. The row, keys and IP
+// allocation survive in both directions; only generated configs and
+// downloads change. Re-enabling with a previously downloaded config works
+// immediately by design (keys were never rotated) — use key rotation for
+// a genuine compromise.
+func SetClientDisabled(clientID uint, serverID uint, disabled bool) error {
+	var disabledAt *time.Time
+	if disabled {
+		now := time.Now()
+		disabledAt = &now
+	}
+
+	return repository.SetClientDisabledAt(clientID, serverID, disabledAt)
 }
 
 // CreateClient creates a new client in the database

@@ -7,9 +7,12 @@ package repository
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"nullguard/internal/domain"
 	"nullguard/internal/infrastructure/database"
+
+	"gorm.io/gorm"
 )
 
 func FetchClientByIdAndServerId(reqClient domain.Client) (domain.Client, error) {
@@ -86,8 +89,52 @@ func DeleteClientsByServerID(serverID uint) error {
 	return nil
 }
 
+// SetClientDisabledAt soft-disables or re-enables a client with scoped
+// single-column updates (same shape as RevokeApiToken): a stale full-row
+// Save elsewhere can never resurrect or drop the flag, and a concurrent
+// toggle cannot be clobbered by an update that loaded the row earlier.
+// Passing nil clears DisabledAt (re-enable).
+//
+// The update is scoped to rows whose current state differs from the
+// target (disabled_at IS NULL / IS NOT NULL): repeat disables keep the
+// original "disabled since" timestamp, and no-op toggles touch nothing.
+// Existence is checked separately because MySQL's RowsAffected counts
+// CHANGED rows, not matched rows — reading 0 there must not be mistaken
+// for not-found (SQLite/Postgres count matched rows, which is exactly
+// the kind of divergence that hides this bug in tests).
+func SetClientDisabledAt(clientID uint, serverID uint, disabledAt *time.Time) error {
+	var exists int64
+	if err := database.DB.Model(&domain.Client{}).
+		Where("id = ? AND server_id = ?", clientID, serverID).
+		Count(&exists).Error; err != nil {
+		log.Printf("Error checking client for disable toggle: %v", err)
+		return err
+	}
+	if exists == 0 {
+		return gorm.ErrRecordNotFound // client not found or doesn't belong to server
+	}
+
+	q := database.DB.Model(&domain.Client{}).
+		Where("id = ? AND server_id = ?", clientID, serverID)
+	if disabledAt == nil {
+		q = q.Where("disabled_at IS NOT NULL") // re-enable: only touch rows currently disabled
+	} else {
+		q = q.Where("disabled_at IS NULL") // disable: only touch rows currently enabled (a repeat disable keeps the original timestamp)
+	}
+	if err := q.Update("disabled_at", disabledAt).Error; err != nil {
+		log.Printf("Error setting client disabled_at: %v", err)
+		return err
+	}
+
+	return nil
+}
+
+// UpdateClient saves client field edits. disabled_at is deliberately
+// omitted: the toggle path (SetClientDisabledAt) owns that column, and a
+// full-row Save of a copy loaded before a concurrent toggle must never
+// overwrite it (the #16 revoked-token class of bug).
 func UpdateClient(client *domain.Client) error {
-	result := database.DB.Save(client)
+	result := database.DB.Omit("DisabledAt").Save(client)
 	if result.Error != nil {
 		return result.Error
 	}

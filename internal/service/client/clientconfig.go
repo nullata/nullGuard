@@ -7,6 +7,7 @@ package client
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,8 +17,19 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
+// ErrClientDisabled is returned by every client-config generator when the
+// client is disabled. It is checked at the service layer (not in the
+// handlers) so no entry point — config, QR, zip, or a future one — can
+// hand out the config of a revoked client. Callers map it with errors.Is
+// to a clear 409 response.
+var ErrClientDisabled = errors.New("client is disabled")
+
 // GenerateClientConfig generates a WireGuard configuration file content for a client
 func GenerateClientConfig(client domain.Client) (string, error) {
+	if client.IsDisabled() {
+		return "", fmt.Errorf("%w: %s", ErrClientDisabled, client.Name)
+	}
+
 	// fetch the associated server
 	server, err := serverservice.GetServerByID(int(client.ServerID))
 	if err != nil {

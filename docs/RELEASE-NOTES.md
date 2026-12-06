@@ -2,7 +2,14 @@
 
 All notable changes to nullGuard are documented here.
 
-## [1.6.0] - Unreleased
+## [1.6.1] - 2026-12-06
+
+Headline: enable or disable a client without deleting it.
+
+### Added
+- **Enable/disable clients** ([#22](../../issues/22)): each client card in the web UI has a toggle; the API endpoint is `POST /api/v1/toggle-client-enabled` with `{serverId, clientId, enabled}` (a set, not a flip — safe to retry; a missing `enabled` field is rejected with `400`, never a silent disable). A disabled client is removed from the server's generated config, and — via the live peer apply (1.6.0) — from the running interface immediately, without disturbing anyone else's tunnel; its config/QR/zip download endpoints answer `409` until it is re-enabled. The row, keys and IP allocation are kept: re-enabling restores access without re-issuing anything (note this means a previously downloaded config works again the moment you re-enable — rotate keys instead if the device itself is compromised). Unlike create/update/delete, **disabling applies live even with auto-apply off**: revoking access never waits for a restart, and on a stopped server the on-disk `<iface>.conf` is rewritten immediately so an out-of-band `wg-quick up` cannot re-admit the revoked peer. A disabled client with an exposed LAN falls back to the full restart path (removing those routes needs `wg-quick`). Note: disable revokes tunnel access and blocks downloads, but the client list and edit page still show the key material to authenticated admins — for a compromised device, rotate keys rather than only disabling. Schema: new nullable `client.disabled_at` column, added automatically at startup (AutoMigrate); a `Disabled` badge shows on disabled rows in the client list.
+
+## [1.6.0] - 2026-12-03
 
 Headline: client changes apply to a running server without dropping anyone's tunnel.
 

@@ -4,6 +4,8 @@
 
 package domain
 
+import "time"
+
 type Client struct {
 	ID          uint    `gorm:"primaryKey"`
 	Name        string  `gorm:"type:varchar(255);not null"`
@@ -16,6 +18,20 @@ type Client struct {
 	Keepalive   int     `gorm:"type:int;not null;default:30"`
 	ServerID    uint    `gorm:"not null;index:clients_server_FK"` // foreign key reference to the `server` table
 	ExposedLans *string `gorm:"type:text"`                        // CIDRs of LANs reachable through this client (server-side route)
+
+	// DisabledAt is the soft-disable marker (same house pattern as
+	// ApiToken.RevokedAt): NULL means enabled. A disabled client keeps
+	// its row, keys and IP allocation, but is omitted from generated
+	// server configs (so its peer is dropped from running interfaces via
+	// syncconf) and its config/QR/zip download is refused. No index:
+	// nothing queries on this column (clients are always listed per
+	// server), unlike RevokedAt where token lookups filter on it.
+	DisabledAt *time.Time
+}
+
+// IsDisabled reports whether the client is currently disabled.
+func (c *Client) IsDisabled() bool {
+	return c.DisabledAt != nil
 }
 
 func (Client) TableName() string {
