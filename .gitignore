@@ -8,6 +8,10 @@
 # Local SQLite databases
 *.db
 
+# Generated WireGuard configs (WG_SERVER_CONF_PATH defaults to ./; these
+# contain private keys and must never be committed)
+*.conf
+
 # Agent tool working directories
 .vessel_*/
 
