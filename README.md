@@ -887,7 +887,7 @@ GET /api/v1/release-notes
   "status": "success",
   "message": "Release notes",
   "data": {
-    "version": "1.6.0",
+    "version": "1.6.1",
     "html": "<h4>Added</h4><ul><li>...</li></ul>",
     "unseen": false
   }
