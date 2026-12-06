@@ -99,6 +99,28 @@ $(document).ready(function () {
   }
   initClientSort();
 
+  function toggleClientEnabled(clientId, clientName, serverId, enabled) {
+    $.ajax({
+      url: "/api/v1/toggle-client-enabled",
+      type: "POST",
+      contentType: "application/json",
+      data: JSON.stringify({ clientId: clientId, serverId: serverId, enabled: enabled }),
+      success: function (response) {
+        // the 5s poll repaints the card (search filter and sort survive),
+        // so no page reload is needed — keep the outcome message visible:
+        // it is the only signal when a revoke did NOT go live
+        showModal("Client " + (enabled ? "enabled" : "disabled"), response.message, {
+          showCloseButton: true,
+          status: response.message && response.message.indexOf("failed") !== -1 ? "error" : "success",
+        });
+        loadServerClients(serverId, { silent: true });
+      },
+      error: function (xhr, status, error) {
+        defaultModalError(enabled ? "Enable client" : "Disable client", xhr, status);
+      },
+    });
+  }
+
   function deleteClient(clientId, clientName, serverId) {
     var server = $("#serverSelect");
     if (server.val() === serverId) {
@@ -168,6 +190,12 @@ $(document).ready(function () {
                 : "No handshake within the last 3 minutes");
             const $cardTitle = $("<h5>")
               .addClass("card-title d-inline mb-0");
+            const $disabledBadge = client.disabled
+              ? $("<span>")
+                  .addClass("badge bg-danger client-disabled-badge ms-2")
+                  .attr("title", client.disabledAt ? "Disabled since " + client.disabledAt : "Disabled")
+                  .text("Disabled")
+              : null;
             const $cardTitleLink = $("<a>")
               .attr("href", "#")
               .addClass("client-edit-link")
@@ -193,6 +221,9 @@ $(document).ready(function () {
                 });
               });
             $cardTitle.append($cardTitleLink);
+            if ($disabledBadge) {
+              $cardTitle.append($disabledBadge);
+            }
 
             // button group
             const $buttonGroup = $("<div>").addClass("btn-group");
@@ -206,6 +237,23 @@ $(document).ready(function () {
               .on("click", function (event) {
                 event.preventDefault();
                 deleteClient(client.clientId, client.name, serverId);
+              });
+
+            // enable/disable toggle: a disabled client keeps its row, keys
+            // and IP but loses its peer on the server and cannot download
+            // its config until re-enabled
+            const $toggleButton = $("<button>")
+              .addClass("btn btn-client-action btn-client-toggle btn-md")
+              .attr("type", "button")
+              .attr("title", client.disabled ? "Enable Client" : "Disable Client")
+              .append($("<i>").addClass(client.disabled ? "fas fa-toggle-off" : "fas fa-toggle-on"))
+              .on("click", function (event) {
+                event.preventDefault();
+                // desired new state = opposite of current. client.disabled
+                // IS that value (disabled now -> enable; enabled -> disable).
+                // Sending !client.disabled would re-send the CURRENT state,
+                // making every toggle a no-op.
+                toggleClientEnabled(client.clientId, client.name, serverId, client.disabled);
               });
 
             // qr code button
@@ -231,10 +279,13 @@ $(document).ready(function () {
               });
 
             // append buttons to button group
-            $buttonGroup
-              .append($qrButton)
-              .append($downloadButton)
-              .append($deleteButton);
+            $buttonGroup.append($toggleButton);
+            // a disabled client's config/QR endpoints answer 409 — hide the
+            // buttons so the UI matches what the API will accept
+            if (!client.disabled) {
+              $buttonGroup.append($qrButton).append($downloadButton);
+            }
+            $buttonGroup.append($deleteButton);
 
             // wrap dot and title together so justify-content-between only splits title group vs buttons
             const $titleGroup = $("<div>").addClass("d-flex align-items-center")
@@ -275,6 +326,10 @@ $(document).ready(function () {
             $card.attr("data-active", client.isConnected ? "1" : "0");
             $card.attr("data-handshake", client.lastHandshake || 0);
             $card.attr("data-traffic", (client.transferRx || 0) + (client.transferTx || 0));
+            $card.attr("data-disabled", client.disabled ? "1" : "0");
+            if (client.disabled) {
+              $card.addClass("client-disabled-card");
+            }
 
             $("#clientList").append($card);
           });

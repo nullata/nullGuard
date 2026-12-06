@@ -514,6 +514,46 @@
       "response": []
     },
     {
+      "name": "toggle-client-enabled",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "YOUR-API-KEY-HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\r\n  \"clientId\": 1,\r\n  \"serverId\": 1,\r\n  \"enabled\": false\r\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:8080/api/v1/toggle-client-enabled",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "v1",
+            "toggle-client-enabled"
+          ]
+        },
+        "description": "Enable or disable a client without deleting it. Disabled clients are removed from the server config (and live interface), and config/QR/zip downloads return 409 until re-enabled. Set (not flip): enabled=true re-enables, false disables."
+      },
+      "response": []
+    },
+    {
       "name": "get-client-config",
       "request": {
         "auth": {

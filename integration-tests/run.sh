@@ -268,6 +268,48 @@ runTest "Get client QR code" GET "/api/v1/client/${serverId}/${clientId}/qrcode"
 # download client config
 runTest "Download client config" GET "/api/v1/client/${serverId}/${clientId}/download" 200
 
+# disable the client: downloads must be refused with 409, the row survives
+runTest "Disable client" POST "/api/v1/toggle-client-enabled" 200 \
+  "{\"clientId\":${clientId},\"serverId\":${serverId},\"enabled\":false}"
+
+# idempotent: disabling again still succeeds
+runTest "Disable client again (idempotent)" POST "/api/v1/toggle-client-enabled" 200 \
+  "{\"clientId\":${clientId},\"serverId\":${serverId},\"enabled\":false}"
+
+# enabling an already-enabled client is a no-op success, not a 404
+# (MySQL's RowsAffected counts CHANGED rows; a 0 must not read as missing)
+runTest "Enable an enabled client (no-op)" POST "/api/v1/toggle-client-enabled" 200 \
+  "{\"clientId\":${clientId},\"serverId\":${serverId},\"enabled\":true}"
+
+runTest "Get client config while disabled -> 409" GET "/api/v1/client/${serverId}/${clientId}/config" 409
+runTest "Get client QR code while disabled -> 409" GET "/api/v1/client/${serverId}/${clientId}/qrcode" 409
+runTest "Download client config while disabled -> 409" GET "/api/v1/client/${serverId}/${clientId}/download" 409
+
+# the disabled client is still listed (row/keys/IP survive)
+runTest "List clients after disable" GET "/api/v1/list-clients/${serverId}" 200
+total=$((total + 1))
+disabledCount=$(echo "${lastResponse}" | jq '.data | length')
+if [[ "${disabledCount}" == "1" ]]; then
+  pass=$((pass + 1))
+  echo "  $(green "PASS") Disabled client row survives (still listed)"
+else
+  fail=$((fail + 1))
+  echo "  $(red "FAIL") Expected 1 client after disable, got ${disabledCount}"
+fi
+
+# re-enable: downloads work again
+runTest "Re-enable client" POST "/api/v1/toggle-client-enabled" 200 \
+  "{\"clientId\":${clientId},\"serverId\":${serverId},\"enabled\":true}"
+runTest "Get client config after re-enable" GET "/api/v1/client/${serverId}/${clientId}/config" 200
+
+# a missing "enabled" field must fail closed with 400, never silently disable
+runTest "Toggle without enabled -> 400" POST "/api/v1/toggle-client-enabled" 400 \
+  "{\"clientId\":${clientId},\"serverId\":${serverId}}"
+
+# toggling a nonexistent client is a clean 404, not a silent success
+runTest "Toggle nonexistent client -> 404" POST "/api/v1/toggle-client-enabled" 404 \
+  "{\"clientId\":999999,\"serverId\":${serverId},\"enabled\":false}"
+
 # delete client
 runTest "Delete client" DELETE "/api/v1/delete-client" 200 \
   "{\"clientId\":${clientId},\"serverId\":${serverId}}"

@@ -299,6 +299,20 @@ select.form-control,
     color: #dc3545;
 }
 
+.btn-client-toggle:hover {
+    border-color: #0dcaf0;
+    color: #0dcaf0;
+}
+
+/* disabled client: peer removed from the server, downloads refused */
+.client-disabled-card {
+    opacity: 0.65;
+}
+
+.client-disabled-card .client-edit-link {
+    text-decoration: line-through;
+}
+
 .btn-secondary:hover {
     transform: translateY(-1px);
     box-shadow: 0 2px 4px var(--shadow);

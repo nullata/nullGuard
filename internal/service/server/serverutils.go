@@ -319,6 +319,29 @@ ListenPort = %d
 	return full, wgOnly
 }
 
+// peersForConf filters the client rows down to the peers that belong in a
+// generated server config: disabled clients (DisabledAt set) are omitted,
+// so their peer is dropped from the on-disk conf and, via syncconf, from
+// the live interface — while their row, keys and IP allocation survive in
+// the DB for later re-enable.
+//
+// There must be exactly two callers (GenerateServerConfig and
+// ApplyClientChanges), each filtering right after the fetch so BOTH the
+// rendered payload and the desired-AllowedIPs set agree. Filtering only
+// the render would leave a disabled client's routed LANs in `desired`,
+// disagreeing with the live set on every apply and forcing a full restart
+// each time.
+func peersForConf(clients []domain.Client) []domain.Client {
+	peers := make([]domain.Client, 0, len(clients))
+	for _, c := range clients {
+		if c.IsDisabled() {
+			continue
+		}
+		peers = append(peers, c)
+	}
+	return peers
+}
+
 func GenerateServerConfig(server domain.Server) error {
 	serverConfigPath, err := getNormalizedServerConfigPath()
 	if err != nil {
@@ -329,6 +352,7 @@ func GenerateServerConfig(server domain.Server) error {
 	if err != nil {
 		return fmt.Errorf("failed to fetch clients for server %s: %w", server.InterfaceName, err)
 	}
+	clients = peersForConf(clients)
 
 	config, _ := renderServerConfig(server, clients)
 
@@ -701,12 +725,27 @@ const (
 // down: the DB change is committed and will take effect at the next
 // restart. Errors are returned for the handler to surface in its message.
 func ApplyClientChanges(serverID int) (ApplyResult, error) {
+	return applyClientChanges(serverID, false)
+}
+
+// ApplyClientChangesForced applies client changes to a running interface
+// regardless of the server's AutoRestart flag. Used for the enable/disable
+// toggle: revoking a client's access is a security action, so "disabled"
+// must mean disabled now, not at some future restart — the flag stays an
+// opt-in for routine create/update/delete batching, never an opt-out for
+// revoke. (A stopped interface still yields ApplyNone: there is nothing
+// running to revoke.)
+func ApplyClientChangesForced(serverID int) (ApplyResult, error) {
+	return applyClientChanges(serverID, true)
+}
+
+func applyClientChanges(serverID int, force bool) (ApplyResult, error) {
 	server, err := GetServerByID(serverID)
 	if err != nil {
 		return ApplyNone, fmt.Errorf("failed to fetch server: %w", err)
 	}
 
-	if !server.AutoRestart {
+	if !force && !server.AutoRestart {
 		return ApplyNone, nil
 	}
 	outerInterface := server.InterfaceName
@@ -727,7 +766,7 @@ func ApplyClientChanges(serverID int) (ApplyResult, error) {
 			log.Printf("Live apply for %d: interface changed %s -> %s mid-request, skipping apply", serverID, outerInterface, server.InterfaceName)
 			return nil
 		}
-		if !server.AutoRestart {
+		if !force && !server.AutoRestart {
 			return nil
 		}
 
@@ -739,6 +778,15 @@ func ApplyClientChanges(serverID int) (ApplyResult, error) {
 			return fmt.Errorf("failed to check server status: %w", err)
 		}
 		if !isActive {
+			// Forced (revoke) path: still bring the on-disk conf in step
+			// with the DB. Every app-driven start regenerates it anyway,
+			// but an out-of-band `wg-quick up` / systemd unit would load
+			// whatever file is on disk — a revoked peer must not sneak
+			// back through that door. Non-forced callers keep the old
+			// no-write behavior (the conf lands at next deploy).
+			if force {
+				return GenerateServerConfig(server)
+			}
 			return nil
 		}
 
@@ -748,6 +796,9 @@ func ApplyClientChanges(serverID int) (ApplyResult, error) {
 			// removes every live peer missing from the payload
 			return fmt.Errorf("failed to fetch clients for server %s: %w", server.InterfaceName, err)
 		}
+		// disabled clients are dropped from BOTH the payload and the
+		// desired-AllowedIPs set (see peersForConf)
+		clients = peersForConf(clients)
 
 		full, wgOnly := renderServerConfig(server, clients)
 

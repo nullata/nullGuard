@@ -801,6 +801,38 @@ Content-Type: application/json
 
 ---
 
+#### Toggle Client Enabled
+
+Enables or disables a client without deleting it. A disabled client is removed from the server's generated config and from the running interface immediately (even when the server's auto-apply is off — disabling is treated as an access revoke; on a stopped server the on-disk config is rewritten so the peer cannot come back via an out-of-band `wg-quick up`), and its config/QR/zip download endpoints answer `409 Client is disabled` until it is re-enabled. The client row, keys and IP allocation are kept, so re-enabling restores access without re-issuing anything. Disable is not key rotation: authenticated admins still see the key material in the UI, and a previously downloaded config works again once re-enabled — rotate keys for a genuine compromise.
+
+```
+POST /api/v1/toggle-client-enabled
+Content-Type: application/json
+```
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `clientId` | number | yes | Client ID |
+| `serverId` | number | yes | Server ID the client belongs to |
+| `enabled` | boolean | yes | `true` re-enables, `false` disables (a set, not a flip — safe to retry) |
+
+**Response:**
+
+```json
+{
+  "timestamp": "2025-01-01T12:00:00Z",
+  "status": "success",
+  "message": "Client disabled. Applied to the running server without restarting it",
+  "data": null
+}
+```
+
+The `message` reports the apply outcome like create/update/delete-client: applied live, applied via a full restart, or applied at the next restart (interface stopped).
+
+---
+
 #### Toggle Auto-Restart
 
 Enables or disables auto-apply of client changes. When enabled and the server is running, client create/update/delete is applied to the live interface with `wg syncconf` without dropping other peers' tunnels; changes to a client's `exposedLans` (which need kernel routes) fall back to a full restart. When disabled, client changes take effect at the next restart.

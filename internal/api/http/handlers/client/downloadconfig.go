@@ -5,6 +5,7 @@
 package client
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -65,6 +66,10 @@ func GetClientConfig(w http.ResponseWriter, r *http.Request) {
 
 	// generate the configuration
 	config, err := clientservice.GenerateClientConfig(client)
+	if errors.Is(err, clientservice.ErrClientDisabled) {
+		httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, "Client is disabled; enable it to download its configuration", nil)
+		return
+	}
 	if err != nil {
 		log.Printf("Error generating config: %v", err)
 		httputil.SendJSONResponse(w, http.StatusInternalServerError, constants.StatusError, "Failed to generate configuration", nil)
@@ -96,6 +101,10 @@ func GetClientQRCode(w http.ResponseWriter, r *http.Request) {
 
 	// generate the qr code
 	qrCode, err := clientservice.GenerateQRCode(client)
+	if errors.Is(err, clientservice.ErrClientDisabled) {
+		httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, "Client is disabled; enable it to download its configuration", nil)
+		return
+	}
 	if err != nil {
 		log.Printf("Error generating QR code: %v", err)
 		httputil.SendJSONResponse(w, http.StatusInternalServerError, constants.StatusError, "Failed to generate QR code", nil)
@@ -127,6 +136,10 @@ func DownloadClientConfig(w http.ResponseWriter, r *http.Request) {
 
 	// generate the zip file
 	zipData, zipFileName, err := clientservice.CreateConfigZip(client)
+	if errors.Is(err, clientservice.ErrClientDisabled) {
+		httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, "Client is disabled; enable it to download its configuration", nil)
+		return
+	}
 	if err != nil {
 		log.Printf("Error creating zip file: %v", err)
 		httputil.SendJSONResponse(w, http.StatusInternalServerError, constants.StatusError, "Failed to create zip file", nil)
