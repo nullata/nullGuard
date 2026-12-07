@@ -2,6 +2,13 @@
 
 All notable changes to nullGuard are documented here.
 
+## [1.6.2] - 2026-12-06
+
+Headline: the server picker filters as you type.
+
+### Added
+- **Searchable server select** ([#36](../../issues/36)): on the Server, Clients and Create Client pages, the **Select Server** dropdown is now type-to-filter — focus it and type anywhere in the name or the address (case-insensitive substring: `chalet` or `10.13` both narrow to `wg-chalet(10.13.0.1/24)`), Arrow keys move the highlight, Enter picks, Escape restores the previous choice. The underlying `<select>` is kept as the source of truth rather than replaced, so every page's existing behavior is unchanged; the Update Client page still shows its server read-only, as before. Keyboard-only usable, screen readers see a standard combobox pattern (ARIA listbox, re-pointed label), touch-friendly, styled for both themes. Web UI only — no API or schema changes.
+
 ## [1.6.1] - 2026-12-06
 
 Headline: enable or disable a client without deleting it.

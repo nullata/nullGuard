@@ -1,4 +1,18 @@
-# <img src="static/images/logo.png" alt="logo" width="24"> nullGuard
+<h1 align="center"><img src="static/images/logo.png" alt="logo" width="24"> nullGuard</h1>
+
+<p align="center">
+  <a href="https://github.com/nullata/nullGuard/releases"><img src="https://img.shields.io/github/v/release/nullata/nullGuard?style=flat-square&color=c82333&label=release" alt="Release"></a>
+  <a href="https://hub.docker.com/r/nullata/nullguard"><img src="https://img.shields.io/docker/pulls/nullata/nullguard?style=flat-square&color=c82333&logo=docker&logoColor=white" alt="Docker pulls"></a>
+  <a href="https://github.com/nullata/nullGuard/pkgs/container/nullguard"><img src="https://img.shields.io/badge/ghcr.io-nullata%2Fnullguard-c82333?style=flat-square&logo=github" alt="GHCR"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Elastic%202.0-c82333?style=flat-square" alt="License"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start-example"><b>Quick start</b></a> ·
+  <a href="#setup"><b>Setup</b></a> ·
+  <a href="#api"><b>API</b></a> ·
+  <a href="#troubleshooting"><b>Troubleshooting</b></a>
+</p>
 
 WireGuard VPN management application for creating and managing VPN servers and clients.
 
@@ -887,7 +901,7 @@ GET /api/v1/release-notes
   "status": "success",
   "message": "Release notes",
   "data": {
-    "version": "1.6.1",
+    "version": "1.6.2",
     "html": "<h4>Added</h4><ul><li>...</li></ul>",
     "unseen": false
   }
