@@ -56,6 +56,11 @@ func main() {
 	// init the db
 	database.InitDB()
 
+	// adopt ownership of servers whose interfaces are already live on this
+	// host, so an upgraded single-instance install self-assigns with no
+	// config (#37). Must run after migrations and before auto-start.
+	serverservice.ClaimRunningServers()
+
 	// auto-start servers if configured
 	serverservice.AutoStartServers()
 

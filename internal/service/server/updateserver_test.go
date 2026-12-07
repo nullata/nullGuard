@@ -42,7 +42,7 @@ func TestUpdateServer_EmptyClearsDocumentedContract(t *testing.T) {
 	newServer.BridgeNetworks = nil
 	newServer.DefaultKeepalive = nil
 
-	if err := UpdateServer(&old, newServer); err != nil {
+	if err := UpdateServerIfOwned(&old, newServer); err != nil {
 		t.Fatalf("UpdateServer: %v", err)
 	}
 
@@ -80,7 +80,7 @@ func TestUpdateServer_ValuesReplaceAndEqualIsNoop(t *testing.T) {
 	newServer.ID = old.ID
 	newServer.SupernetCidr = ptr("172.16.0.0/16")
 	newServer.Comment = "new comment"
-	if err := UpdateServer(&old, newServer); err != nil {
+	if err := UpdateServerIfOwned(&old, newServer); err != nil {
 		t.Fatalf("UpdateServer: %v", err)
 	}
 	if old.SupernetCidr == nil || *old.SupernetCidr != "172.16.0.0/16" {
@@ -92,7 +92,7 @@ func TestUpdateServer_ValuesReplaceAndEqualIsNoop(t *testing.T) {
 
 	// identical second update must not change anything
 	before := *old.SupernetCidr
-	if err := UpdateServer(&old, newServer); err != nil {
+	if err := UpdateServerIfOwned(&old, newServer); err != nil {
 		t.Fatalf("second UpdateServer: %v", err)
 	}
 	if old.SupernetCidr == nil || *old.SupernetCidr != before {

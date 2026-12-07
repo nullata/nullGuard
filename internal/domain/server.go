@@ -19,6 +19,12 @@ type Server struct {
 	BridgeNetworks   *string `gorm:"type:text"`
 	DefaultKeepalive *int    `gorm:"type:int"`
 	AutoRestart      bool    `gorm:"default:false"`
+	// HostedOn is the instance identity (config.InstanceName) that owns this
+	// server: the only instance allowed to deploy/mutate it (#37). NULL =
+	// unassigned; the first deploy claims it atomically. Indexes intentionally
+	// omitted: nothing queries by hosted_on alone at meaningful scale
+	// (auto-start fetches all rows anyway).
+	HostedOn *string `gorm:"type:varchar(64)"`
 }
 
 func (Server) TableName() string {

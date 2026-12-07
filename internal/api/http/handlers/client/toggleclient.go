@@ -58,6 +58,10 @@ func ToggleClientEnabled(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dbErr := clientservice.SetClientDisabled(uint(*clientID), uint(*serverID), !*rawData.Enabled)
+	if errors.Is(dbErr, serverservice.ErrServerOwnedByOtherInstance) {
+		httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, dbErr.Error(), nil)
+		return
+	}
 	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		httputil.SendJSONResponse(w, http.StatusNotFound, constants.StatusError, "Client not found", nil)
 		return

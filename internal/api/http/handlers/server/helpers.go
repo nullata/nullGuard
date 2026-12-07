@@ -63,5 +63,14 @@ func validateAndGetServer(w http.ResponseWriter, r *http.Request) (*domain.Serve
 		return nil, false
 	}
 
+	// Ownership (#37): a single enforcement point for deploy/stop/restart
+	// (all callers of this helper). Stopping/deploying a foreign-owned row
+	// would either act on a different host's interface or report success
+	// for an interface this host cannot see.
+	if err := serverservice.AssertServerOwnership(server); err != nil {
+		httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, err.Error(), nil)
+		return nil, false
+	}
+
 	return &server, true
 }

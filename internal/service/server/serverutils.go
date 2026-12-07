@@ -81,6 +81,18 @@ var (
 		return out.String(), err
 	}
 
+	// execWgShowPrivateKey runs `wg show <iface> private-key` and returns
+	// the interface's private key line. Used only by the startup ownership
+	// adoption (#37) to confirm a live interface really belongs to the row
+	// being adopted; the value is compared, never logged.
+	execWgShowPrivateKey = func(interfaceName string) (stdout string, err error) {
+		cmd := exec.Command("wg", "show", interfaceName, "private-key")
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		err = cmd.Run()
+		return out.String(), err
+	}
+
 	// execWgShowDump runs `wg show <iface> dump` and returns the raw
 	// tab-separated peer table.
 	execWgShowDump = func(interfaceName string) (stdout string, err error) {
@@ -542,6 +554,41 @@ func AutoStartServers() {
 		return
 	}
 
+	// Ownership (#37): an instance auto-starts only servers it owns.
+	// Unclaimed rows are claimed atomically here (conditional UPDATE):
+	// the first instance to boot claims and starts the server, every
+	// other instance sees the foreign claim and skips it — closing the
+	// multi-host boot race where two hosts wg-quick-up the same keypair.
+	// Claiming in auto-start is also what makes a rebooted single-host
+	// install come back after upgrade: after a host reboot no interface
+	// is live, so the adoption pass adopts nothing and the rows are
+	// NULL; auto-start re-claims them. When ownership is inactive (no
+	// usable instance name), every row counts as owned and behavior is
+	// exactly pre-#37.
+	me := config.InstanceName()
+	var owned []domain.Server
+	skipped := 0
+	for _, srv := range servers {
+		if srv.HostedOn != nil && *srv.HostedOn != me {
+			skipped++
+			continue
+		}
+		if srv.HostedOn == nil && config.OwnershipActive() {
+			ok, err := repository.ClaimServerOwnership(srv.ID, me)
+			if err != nil || !ok {
+				log.Printf("Auto-start: skipping %s: not claimable (%v)", srv.InterfaceName, err)
+				skipped++
+				continue
+			}
+			log.Printf("Auto-start: claimed %s for instance %s", srv.InterfaceName, me)
+		}
+		owned = append(owned, srv)
+	}
+	if skipped > 0 {
+		log.Printf("Auto-start: skipped %d server(s) hosted on other instance(s)", skipped)
+	}
+	servers = owned
+
 	if len(servers) == 0 {
 		log.Println("Auto-start: no servers found")
 		return
@@ -745,6 +792,14 @@ func applyClientChanges(serverID int, force bool) (ApplyResult, error) {
 		return ApplyNone, fmt.Errorf("failed to fetch server: %w", err)
 	}
 
+	// Ownership (#37): never syncconf a foreign-owned row. The client
+	// services already 409 foreign mutations, so this is defense in depth —
+	// but without it, a stale local interface of the same name could be fed
+	// the owning host's keypair via syncconf.
+	if err := AssertServerOwnership(server); err != nil {
+		return ApplyNone, err
+	}
+
 	if !force && !server.AutoRestart {
 		return ApplyNone, nil
 	}
@@ -761,6 +816,11 @@ func applyClientChanges(serverID int, force bool) (ApplyResult, error) {
 		if err != nil {
 			log.Printf("Live apply for %d: server row no longer readable, skipping apply: %v", serverID, err)
 			return nil
+		}
+		// #37: the outer assert ran against the pre-lock copy; the owner
+		// may have moved since. Never syncconf a foreign-owned row.
+		if err := AssertServerOwnership(server); err != nil {
+			return err
 		}
 		if server.InterfaceName != outerInterface {
 			log.Printf("Live apply for %d: interface changed %s -> %s mid-request, skipping apply", serverID, outerInterface, server.InterfaceName)
@@ -884,8 +944,22 @@ func SetAutoRestart(serverID int, enabled bool) error {
 	if err != nil {
 		return fmt.Errorf("failed to fetch server: %w", err)
 	}
-	server.AutoRestart = enabled
-	return repository.UpdateServer(&server)
+	// Ownership (#37): the flag drives this host's live-apply behaviour,
+	// so a foreign-owned row must not be edited from here. The write is a
+	// column-scoped, owner-conditioned UPDATE — the row may be claimed or
+	// reassigned between this read and the UPDATE.
+	if err := AssertServerOwnership(server); err != nil {
+		return err
+	}
+	ok, err := repository.UpdateServerColumns(server.ID, config.InstanceName(),
+		map[string]interface{}{"auto_restart": enabled})
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	return explainLostWrite(int(server.ID))
 }
 
 // restartServer performs stop -> regenerate config -> start. The
@@ -904,19 +978,66 @@ func restartServer(server domain.Server) error {
 }
 
 // DeployServerLocked generates the server config and starts the interface as
-// one atomic, per-interface-locked operation.
+// one atomic, per-interface-locked operation. Ownership (#37): a foreign-owned
+// row is refused before anything happens, and an unclaimed row is claimed by
+// this instance inside the lock, so claim + wg-quick up are one local
+// critical section and the conditional UPDATE serializes claims across
+// instances. If the start itself fails, the claim is deliberately KEPT: the
+// operator fixes the bad key/config on THIS host, and foreign instances stay
+// out; a release endpoint (or reassign) is the explicit way to move it.
 func DeployServerLocked(server domain.Server) error {
+	if err := AssertServerOwnership(server); err != nil {
+		return err
+	}
 	return WithServerLock(server.InterfaceName, func() error {
+		// wasUnclaimed distinguishes a FRESH claim from a re-deploy on a
+		// row we already own: if wg-quick up then fails outright (bad key,
+		// port clash, missing tools), a fresh claim is handed back so
+		// another host is not locked out by a failed first attempt on this
+		// one — nothing was started here, so there is nothing of ours to
+		// protect. A failed re-deploy of an already-owned row keeps the
+		// claim (fix the config here; that's the sticky-claim default).
+		wasUnclaimed := server.HostedOn == nil
+		if err := ClaimOwnership(server); err != nil {
+			return err
+		}
 		if err := GenerateServerConfig(server); err != nil {
+			if wasUnclaimed {
+				releaseAfterFailedDeploy(server)
+			}
 			return fmt.Errorf("failed to generate server config: %w", err)
 		}
-		return startServer(server)
+		if err := startServer(server); err != nil {
+			if wasUnclaimed {
+				releaseAfterFailedDeploy(server)
+			}
+			return err
+		}
+		return nil
 	})
 }
 
+// releaseAfterFailedDeploy undoes a claim taken moments ago by a deploy
+// that then failed before any interface existed (#37). Best-effort: a
+// release error only logs; the operator still has reassign-server.
+func releaseAfterFailedDeploy(server domain.Server) {
+	if err := ReleaseOwnership(server); err != nil {
+		log.Printf("Deploy of %s failed and the fresh claim could not be released: %v "+
+			"(reassign via POST /api/v1/reassign-server if needed)", server.InterfaceName, err)
+		return
+	}
+	log.Printf("Deploy of %s failed before the interface came up; released the fresh claim", server.InterfaceName)
+}
+
 // StopServerLocked stops the interface if active, under the per-interface
-// lock. Returns ErrServerNotActive when the interface is not running.
+// lock. Returns ErrServerNotActive when the interface is not running, and
+// ErrServerOwnedByOtherInstance when the row belongs to another instance
+// (#37: stopping here would take down a wg interface that is not this
+// host's, or claim success for an interface we cannot even see).
 func StopServerLocked(server domain.Server) error {
+	if err := AssertServerOwnership(server); err != nil {
+		return err
+	}
 	return WithServerLock(server.InterfaceName, func() error {
 		isActive, err := IsServerActive(server)
 		if err != nil {
@@ -932,8 +1053,12 @@ func StopServerLocked(server domain.Server) error {
 // RestartServerLocked restarts a running interface under the per-interface
 // lock: the active check, stop, config regeneration and start all happen
 // atomically with respect to other lifecycle operations on this interface.
-// Returns ErrServerNotActive when the interface is not running.
+// Returns ErrServerNotActive when the interface is not running and
+// ErrServerOwnedByOtherInstance when owned elsewhere (#37).
 func RestartServerLocked(server domain.Server) error {
+	if err := AssertServerOwnership(server); err != nil {
+		return err
+	}
 	return WithServerLock(server.InterfaceName, func() error {
 		isActive, err := IsServerActive(server)
 		if err != nil {
@@ -958,21 +1083,40 @@ func RestartServerLocked(server domain.Server) error {
 // Clients are deleted via the repository directly: the client service
 // imports this package, so calling it here would be an import cycle.
 func DeleteServerIfInactiveLocked(server domain.Server) error {
+	if err := AssertServerOwnership(server); err != nil {
+		return err
+	}
 	return WithServerLock(server.InterfaceName, func() error {
-		isActive, err := IsServerActive(server)
+		// #37: re-read + assert inside the lock, and the DELETE itself is
+		// owner-conditioned: an unconditional delete by id could remove a
+		// row another instance claimed microseconds ago (it would keep a
+		// live interface with no row).
+		fresh, err := GetServerByID(int(server.ID))
+		if err != nil {
+			return err
+		}
+		if err := AssertServerOwnership(fresh); err != nil {
+			return err
+		}
+		isActive, err := IsServerActive(fresh)
 		if err != nil {
 			return fmt.Errorf("failed to check server status: %w", err)
 		}
 		if isActive {
 			return ErrServerActive
 		}
+		deleted, err := repository.DeleteServerIfOwned(server.ID, config.InstanceName())
+		if err != nil {
+			return fmt.Errorf("delete server: %w", err)
+		}
+		if !deleted {
+			// row gone or owner changed under us
+			return explainLostWrite(int(server.ID))
+		}
 		if err := repository.DeleteClientsByServerID(server.ID); err != nil {
 			return fmt.Errorf("delete clients: %w", err)
 		}
-		if err := repository.DeleteServer(&server); err != nil {
-			return fmt.Errorf("delete server: %w", err)
-		}
-		return DeleteServerConf(server)
+		return DeleteServerConf(fresh)
 	})
 }
 
@@ -983,18 +1127,32 @@ func DeleteServerIfInactiveLocked(server domain.Server) error {
 // (#18, same shape as DeleteServerIfInactiveLocked). Returns
 // ErrServerActive when the interface is running.
 func UpdateServerIfInactiveLocked(oldServer *domain.Server, newServer domain.Server) error {
+	if err := AssertServerOwnership(*oldServer); err != nil {
+		return err
+	}
 	return WithServerLock(oldServer.InterfaceName, func() error {
-		isActive, err := IsServerActive(*oldServer)
+		// #37: re-read the row inside the lock and assert ownership on the
+		// fresh copy. The handler's copy predates the lock, and across
+		// instances the owner can change at any moment (reassign) — the
+		// guard is only meaningful against the row as it is now.
+		fresh, err := GetServerByID(int(oldServer.ID))
+		if err != nil {
+			return err
+		}
+		if err := AssertServerOwnership(fresh); err != nil {
+			return err
+		}
+		isActive, err := IsServerActive(fresh)
 		if err != nil {
 			return fmt.Errorf("failed to check server status: %w", err)
 		}
 		if isActive {
 			return ErrServerActive
 		}
-		if err := UpdateServer(oldServer, newServer); err != nil {
+		if err := UpdateServerIfOwned(&fresh, newServer); err != nil {
 			return err
 		}
-		return DeleteServerConf(*oldServer)
+		return DeleteServerConf(fresh)
 	})
 }
 

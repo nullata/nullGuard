@@ -6,6 +6,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -100,6 +101,10 @@ func CreateClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := clientservice.CreateClient(client); err != nil {
+		if errors.Is(err, serverservice.ErrServerOwnedByOtherInstance) {
+			httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, err.Error(), nil)
+			return
+		}
 		httputil.SendJSONResponse(w, http.StatusBadRequest, constants.StatusError, "There was a problem creating an entry with the requested server configuration", nil)
 		return
 	}

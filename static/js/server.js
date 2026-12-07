@@ -10,7 +10,57 @@ $(document).ready(function () {
     $(textarea).css("height", textarea.scrollHeight + "px"); // set height based on scrollHeight
   }
 
-  function updateServerStatus(isActive) {
+  function showOwnershipHint(server) {
+    // explain a locked page (remote ownership) next to the status line
+    if (!server.IsLocal) {
+      $("#ownershipHint").removeClass("d-none").text(
+        "This server is hosted on instance \"" + (server.HostedOn || "?") +
+        "\". Manage it there, or reassign ownership from the API to edit it here."
+      );
+      $("#autoRestartRow").addClass("d-none");
+    } else {
+      $("#ownershipHint").addClass("d-none").text("");
+      $("#autoRestartRow").removeClass("d-none");
+    }
+  }
+
+  // #37: lock/unlock the edit form when the selected server belongs to
+  // another instance. We record which inputs this script disabled so the
+  // unlock restores exactly what was originally enabled — fields that
+  // started disabled (the keypair inputs) stay disabled either way.
+  function setFormEditable(editable) {
+    $("#update-server-form :input, #autoRestart").each(function () {
+      if (editable) {
+        if ($(this).data("lockedByOwnership")) {
+          $(this).prop("disabled", false);
+          $(this).removeData("lockedByOwnership");
+        }
+      } else if (!this.disabled) {
+        $(this).data("lockedByOwnership", true);
+        $(this).prop("disabled", true);
+      }
+    });
+  }
+
+  function updateServerStatus(isActive, isLocal) {
+    if (isLocal === false) {
+      // The interface lives on another instance's host: lifecycle
+      // controls would act on a different machine (or report success
+      // for an interface this host cannot even see), and the edit form
+      // would change rows the other host syncs from. Hide the controls
+      // and say why instead of guessing at status.
+      $("#serverStatusText").text("Remote");
+      $("#serverStatusDot").removeClass("active inactive").addClass("remote");
+      $("#start").addClass("d-none");
+      $("#stop").addClass("d-none");
+      $("#restart").addClass("d-none");
+      $("#delete").addClass("d-none");
+      setFormEditable(false);
+      return;
+    }
+    $("#serverStatusDot").removeClass("remote");
+    $("#delete").removeClass("d-none");
+    setFormEditable(true);
     if (isActive) {
       $("#serverStatusText").text("Active");
       $("#serverStatusDot").removeClass("inactive").addClass("active");
@@ -69,8 +119,9 @@ $(document).ready(function () {
           adjustTextareaHeight($("#postUp")[0]);
           adjustTextareaHeight($("#postDown")[0]);
 
-          // update server status and buttons
-          updateServerStatus(response.data.IsActive);
+          // update server status and buttons (IsLocal: #37 ownership)
+          updateServerStatus(response.data.IsActive, response.data.IsLocal);
+          showOwnershipHint(response.data);
         },
         error: function (xhr, status, error) {
           defaultModalError("Load server", xhr, status);
@@ -93,7 +144,7 @@ $(document).ready(function () {
       contentType: "application/json",
       data: JSON.stringify({ serverId: serverId }),
       success: function (response) {
-        updateServerStatus(response.data.IsActive);
+        updateServerStatus(response.data.IsActive, response.data.IsLocal);
       },
     });
   }

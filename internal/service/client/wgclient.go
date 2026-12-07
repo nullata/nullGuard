@@ -250,7 +250,24 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 	return rawClients
 }
 
+// assertClientServerOwnership blocks client mutations for servers owned by
+// another instance (#37). Client rows live in the shared DB, but the live
+// peer set lives in ONE host's kernel: a create/update/delete/disable that
+// succeeds on a non-owner instance would report success while the owning
+// host's interface keeps serving the old state — worst case a "disabled"
+// client stays connected. Handlers map the sentinel to 409.
+func assertClientServerOwnership(serverID uint) error {
+	server, err := serverservice.GetServerByID(int(serverID))
+	if err != nil {
+		return fmt.Errorf("failed to fetch server: %w", err)
+	}
+	return serverservice.AssertServerOwnership(server)
+}
+
 func UpdateClient(oldClient *domain.Client, newClient domain.Client) error {
+	if err := assertClientServerOwnership(newClient.ServerID); err != nil {
+		return err
+	}
 	database.UpdateFieldIfChanged(&oldClient.Name, newClient.Name)
 	database.UpdateFieldIfChanged(&oldClient.AddressCidr, newClient.AddressCidr)
 	database.UpdateFieldIfChanged(&oldClient.AllowedIps, newClient.AllowedIps)
@@ -318,6 +335,9 @@ func GetPeerExposedLans(server domain.Server, excludeClientID uint) ([]string, e
 // immediately by design (keys were never rotated) — use key rotation for
 // a genuine compromise.
 func SetClientDisabled(clientID uint, serverID uint, disabled bool) error {
+	if err := assertClientServerOwnership(serverID); err != nil {
+		return err
+	}
 	var disabledAt *time.Time
 	if disabled {
 		now := time.Now()
@@ -329,11 +349,16 @@ func SetClientDisabled(clientID uint, serverID uint, disabled bool) error {
 
 // CreateClient creates a new client in the database
 func CreateClient(client domain.Client) error {
+	if err := assertClientServerOwnership(client.ServerID); err != nil {
+		return err
+	}
 	return repository.CreateClient(client)
 }
 
-// DeleteClientByIDAndServerID deletes a client by its ID and server ID
 func DeleteClientByIDAndServerID(clientID uint, serverID uint) error {
+	if err := assertClientServerOwnership(serverID); err != nil {
+		return err
+	}
 	return repository.DeleteClientByIDAndServerID(clientID, serverID)
 }
 

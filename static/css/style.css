@@ -83,6 +83,9 @@
     --status-active: #28a745;
     --status-inactive: #6c757d;
 
+    /* Accent fill for selected/highlighted list rows (searchable select) */
+    --accent-fill: #0a58ca;
+
     /* Link colors */
     --link-color: #6ea8fe;
     --link-hover: #9ec5fe;
@@ -151,6 +154,11 @@ footer {
 
 .status-dot.inactive {
     background-color: var(--status-inactive);
+}
+
+/* #37: server hosted on another instance — state unknown from here */
+.status-dot.remote {
+    background-color: #c82333;
 }
 
 .status-dot.inline {
@@ -816,4 +824,81 @@ select.form-control,
     background-color: var(--bg-secondary);
     padding: 1px 4px;
     border-radius: 3px;
+}
+
+/* Searchable server select (#36) */
+.searchable-select-wrap {
+    position: relative;
+    display: inline-block;
+}
+
+/* The real select stays for state/DOM compatibility, just invisible */
+.searchable-select-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.searchable-select-input {
+    width: 100%;
+    padding-right: 2.2rem;
+    cursor: text;
+}
+
+.searchable-select-chevron {
+    position: absolute;
+    right: 0.75rem;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-secondary);
+    pointer-events: none;
+    font-size: 0.8rem;
+}
+
+.searchable-select-list {
+    position: absolute;
+    z-index: 1050;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    max-height: 280px;
+    overflow-y: auto;
+    margin: 0;
+    padding: 4px 0;
+    list-style: none;
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.searchable-select-list li[role="option"] {
+    padding: 0.4rem 0.75rem;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.searchable-select-list li[role="option"]:hover {
+    background-color: rgba(128, 128, 128, 0.18);
+}
+
+.searchable-select-list li.searchable-select-active {
+    background-color: var(--accent-fill, #0d6efd);
+    color: #ffffff;
+}
+
+.searchable-select-list li.searchable-select-current {
+    font-weight: 600;
+}
+
+.searchable-select-list li.searchable-select-empty {
+    padding: 0.4rem 0.75rem;
+    color: var(--text-muted);
+    font-style: italic;
 }

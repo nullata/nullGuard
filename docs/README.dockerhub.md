@@ -170,6 +170,7 @@ FLUSH PRIVILEGES;
 | `SESSION_SECRET_KEY` | Secret key for session encryption | _(auto-generated)_ |
 | `WG_SERVER_CONF_PATH` | Path to store WireGuard config files | `./` |
 | `AUTO_START_SERVERS` | Auto-start all WireGuard servers on startup | `false` |
+| `INSTANCE_NAME` | **Opt-in** server ownership for several containers/hosts sharing one database: set a stable unique-per-host name and each instance owns the servers it deploys; only the owner may start/stop/edit them. Unset (default) = ownership off, single-container behavior unchanged. `auto` uses the container hostname — a container ID that changes on every recreate, so prefer a real name (or `hostname:` in compose) | _(off)_ |
 | `ENV` | Set to `production` for secure session cookies | _(empty)_ |
 
 **Optional defaults for new servers:**
