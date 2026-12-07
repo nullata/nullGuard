@@ -59,6 +59,7 @@ FLUSH PRIVILEGES;
 | `TRUSTED_PROXIES` | Comma-separated CIDRs/IPs of reverse proxies allowed to set `X-Forwarded-For`/`X-Real-IP`. Empty = never trust forwarded headers; the direct connection IP is always recorded. Set when running behind a proxy, e.g. `127.0.0.1/32,::1/128` | _(empty)_ |
 | `WG_SERVER_CONF_PATH` | Path to store WireGuard config files | `./` |
 | `AUTO_START_SERVERS` | Automatically start all WireGuard servers on application startup | `false` |
+| `INSTANCE_NAME` | **Opt-in** server ownership for several instances sharing one database: set a stable unique-per-host name and each instance owns the servers it deploys (`server.hosted_on`); only the owner may start/stop/edit them. `auto` uses the OS hostname (in Docker the hostname is the container ID, which changes on every recreate — set a real name). **Unset = ownership off**, behavior identical to single-instance | _(off)_ |
 | `ENV` | Set to `production` for secure session cookies (HTTPS) | _(empty)_ |
 | `WG_SERVER_DEFAULT_NAME` | Default name for new servers | _(empty)_ |
 | `WG_SERVER_DEFAULT_ADDR` | Default address for new servers | _(empty)_ |
@@ -885,6 +886,33 @@ Content-Type: application/json
 
 ---
 
+#### Reassign Server Ownership
+
+Only relevant when several nullGuard instances share one database (`INSTANCE_NAME` set). Moves a server's ownership (`hosted_on`) to another instance, or clears it with `""` (the next deploy claims it). The endpoint is database-only: it never touches WireGuard on any host, so stopping the old host's live interface is a separate action taken there. Available on any instance regardless of who currently owns the row — it is the sanctioned fix for an orphaned claim (e.g. a container recreated with a different instance name).
+
+```
+POST /api/v1/reassign-server
+Content-Type: application/json
+```
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `serverId` | number | yes | ID of the server |
+| `hostedOn` | string | yes | Instance name to assign, or `""` to release ownership |
+
+**Example:**
+
+```json
+{
+  "serverId": 1,
+  "hostedOn": "host-b"
+}
+```
+
+---
+
 #### Release Notes
 
 Returns the release notes of the running version as HTML (escaped server-side), as shown in the web UI's release notes modal. For a patch release, the earlier releases of the same minor version are included. `html` is empty when the notes have no section for the running version.
@@ -985,6 +1013,20 @@ This error occurs when the `serverId` and `interfaceName` combination doesn't ma
 Servers must be stopped before you can update or delete them.
 
 **Solution**: Stop the server first using `POST /api/v1/stop-server`, then perform the update/delete operation.
+
+---
+
+**"server is hosted on another instance: <name>" (HTTP 409)**
+
+Only when several nullGuard instances share one database. A WireGuard interface is a per-host kernel object, so only the instance recorded as the server's owner (`server.hosted_on`, claimed at first deploy) may deploy, start, stop, edit it or change its clients — otherwise two hosts would end up running the same keypair, or a "deleted/disabled" client would keep serving traffic on the owning host.
+
+**Solution**: Manage the server on its owning instance (its name is in the error and shown in the server/client pickers as `name(address) — hosted on <name>`). If the owning host is gone, moved, or a container was recreated under a different name, move ownership: `POST /api/v1/reassign-server` with `{"serverId": <id>, "hostedOn": "<new-instance>"}` (or `"hostedOn": ""` to release and let the next deploy claim). This error can also appear on an instance where `INSTANCE_NAME` is unset while the rows it reads carry owners set by another instance — that mix is unsupported: set `INSTANCE_NAME` here too, or point each instance at its own database.
+
+---
+
+**My servers show as "hosted on …" but I never set up multi-instance**
+
+Ownership only turns on when `INSTANCE_NAME` is set (it is unset by default). If rows in your database carry a `hosted_on` value from an earlier experiment, either set the same `INSTANCE_NAME` the claims name, or clear the claims with `POST /api/v1/reassign-server` (`"hostedOn": ""`) for each server.
 
 ---
 

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"errors"
 	"log"
 	"net/http"
 
@@ -34,6 +35,10 @@ func ToggleAutoRestart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := serverservice.SetAutoRestart(*serverID, rawData.AutoRestart); err != nil {
+		if errors.Is(err, serverservice.ErrServerOwnedByOtherInstance) {
+			httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, err.Error(), nil)
+			return
+		}
 		log.Printf("Error setting auto-restart: %v", err)
 		httputil.SendJSONResponse(w, http.StatusInternalServerError, constants.StatusError, "Failed to update auto-restart setting", nil)
 		return

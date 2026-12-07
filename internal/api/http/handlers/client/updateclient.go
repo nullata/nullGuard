@@ -5,6 +5,7 @@
 package client
 
 import (
+	"errors"
 	"log"
 	"net/http"
 
@@ -41,6 +42,10 @@ func UpdateClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := clientservice.UpdateClient(&oldClient, newClient); err != nil {
+		if errors.Is(err, serverservice.ErrServerOwnedByOtherInstance) {
+			httputil.SendJSONResponse(w, http.StatusConflict, constants.StatusError, err.Error(), nil)
+			return
+		}
 		log.Printf("Error updating client: %v", err)
 		httputil.SendJSONResponse(w, http.StatusInternalServerError, constants.StatusError, "There was a problem while updating the client configuration", nil)
 		return

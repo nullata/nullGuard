@@ -7,6 +7,7 @@ package server
 import (
 	"net/http"
 
+	"nullguard/internal/infrastructure/config"
 	"nullguard/internal/infrastructure/template"
 	services "nullguard/internal/service/server"
 )
@@ -27,8 +28,9 @@ func ServerPageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"Title":   "nullguard - Server",
-		"Servers": serverList,
+		"Title":    "nullguard - Server",
+		"Servers":  services.DecorateServersForHost(serverList),
+		"Instance": config.InstanceName(),
 	}
 
 	template.TemplateHandler(w, "templates/server.html", data)

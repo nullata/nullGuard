@@ -48,6 +48,7 @@ func FetchServer(w http.ResponseWriter, r *http.Request) {
 	responseData := models.ServerWithStatus{
 		Server:   server,
 		IsActive: isActive,
+		IsLocal:  serverservice.IsLocalHost(server),
 	}
 
 	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Server data", responseData)

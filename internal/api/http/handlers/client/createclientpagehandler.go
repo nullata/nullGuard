@@ -11,6 +11,7 @@ import (
 	"nullguard/internal/api/http/middleware"
 	"nullguard/internal/api/http/models"
 	"nullguard/internal/domain"
+	"nullguard/internal/infrastructure/config"
 	"nullguard/internal/infrastructure/template"
 	"nullguard/internal/pkg/constants"
 	"nullguard/internal/pkg/httputil"
@@ -80,9 +81,10 @@ func CreateClientPageHandler(w http.ResponseWriter, r *http.Request) {
 
 	data := map[string]interface{}{
 		"Title":            "nullguard - Create Client",
-		"Servers":          serverList,
+		"Servers":          serverservice.DecorateServersForHost(serverList),
 		"SelectedServerID": selectedServerID,
 		"DefaultClient":    defaultClient,
+		"Instance":         config.InstanceName(),
 	}
 
 	template.TemplateHandler(w, "templates/create-client.html", data)

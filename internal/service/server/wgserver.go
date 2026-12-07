@@ -327,7 +327,13 @@ func ValidateDeployData(deployData models.DeployData) (*int, error) {
 	return idPtr, nil
 }
 
-func UpdateServer(oldServer *domain.Server, newServer domain.Server) error {
+// UpdateServerIfOwned writes the edited fields as a column-scoped UPDATE
+// conditioned on the row still being owned by this instance (hosted_on IS
+// NULL OR = me) (#37). Never a whole-row Save: a stale in-memory copy must
+// not clobber a concurrent claim (and hosted_on never rides along). If the
+// owner changed under us the update matches nothing and we re-read the row
+// to report the current state as an ownership error.
+func UpdateServerIfOwned(oldServer *domain.Server, newServer domain.Server) error {
 	// update fields using the helper function
 	database.UpdateFieldIfChanged(&oldServer.InterfaceName, newServer.InterfaceName)
 	database.UpdateFieldIfChanged(&oldServer.Comment, newServer.Comment)
@@ -342,8 +348,41 @@ func UpdateServer(oldServer *domain.Server, newServer domain.Server) error {
 	database.UpdatePointerFieldIfChanged(&oldServer.DefaultKeepalive, newServer.DefaultKeepalive)
 	database.UpdateFieldIfChanged(&oldServer.AutoRestart, newServer.AutoRestart)
 
-	// save the updated object via repository
-	return repository.UpdateServer(oldServer)
+	values := map[string]interface{}{
+		"interface_name":    oldServer.InterfaceName,
+		"comment":           oldServer.Comment,
+		"address":           oldServer.Address,
+		"port":              oldServer.Port,
+		"public_key":        oldServer.PublicKey,
+		"private_key":       oldServer.PrivateKey,
+		"post_up":           oldServer.PostUp,
+		"post_down":         oldServer.PostDown,
+		"wan_address":       oldServer.WANAddress,
+		"supernet_cidr":     oldServer.SupernetCidr,
+		"bridge_networks":   oldServer.BridgeNetworks,
+		"default_keepalive": oldServer.DefaultKeepalive,
+		"auto_restart":      oldServer.AutoRestart,
+	}
+
+	ok, err := repository.UpdateServerColumns(oldServer.ID, config.InstanceName(), values)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	return explainLostWrite(int(oldServer.ID))
+}
+
+// explainLostWrite reports why an owner-conditioned write matched nothing:
+// the row was deleted (error) or its owner changed under us (the 409
+// ownership refusal). Shared by the update/auto-restart/delete paths (#37).
+func explainLostWrite(serverID int) error {
+	var cur domain.Server
+	if err := database.DB.Select("hosted_on").First(&cur, serverID).Error; err != nil {
+		return fmt.Errorf("server %d no longer exists", serverID)
+	}
+	return AssertServerOwnership(cur)
 }
 
 func DeleteServer(server *domain.Server) error {

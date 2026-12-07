@@ -156,6 +156,11 @@ footer {
     background-color: var(--status-inactive);
 }
 
+/* #37: server hosted on another instance — state unknown from here */
+.status-dot.remote {
+    background-color: #c82333;
+}
+
 .status-dot.inline {
     display: inline-block;
     vertical-align: middle;

@@ -68,9 +68,9 @@ func TestApplyClientChanges_DisabledPeerLeavesPayloadOthersStay(t *testing.T) {
 	f := setupExecTest(t)
 	f.setActive("wg9")
 	stubLiveDump(t, liveDump(map[string][]string{
-		"offPub":    {"10.240.0.7/32"},
-		"keepPub1":  {"10.240.0.8/32"},
-		"keepPub2":  {"10.240.0.9/32"},
+		"offPub":   {"10.240.0.7/32"},
+		"keepPub1": {"10.240.0.8/32"},
+		"keepPub2": {"10.240.0.9/32"},
 	}), nil)
 
 	srv := testServer("wg9")

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"nullguard/internal/api/http/models"
+	"nullguard/internal/infrastructure/config"
 	"nullguard/internal/infrastructure/template"
 	"nullguard/internal/pkg/constants"
 	"nullguard/internal/pkg/httputil"
@@ -45,9 +46,10 @@ func ClientPageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"Title":   "nullguard - Client",
-		"Mode":    "edit",
-		"Servers": serverList,
+		"Title":    "nullguard - Client",
+		"Mode":     "edit",
+		"Servers":  serverservice.DecorateServersForHost(serverList),
+		"Instance": config.InstanceName(),
 	}
 
 	template.TemplateHandler(w, "templates/client.html", data)

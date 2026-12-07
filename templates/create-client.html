@@ -18,9 +18,9 @@
                 {{range .Servers}}
                 <!-- $ references parent scope directly -->
                 {{ if eq .ID $.SelectedServerID }}
-                <option value="{{.ID}}" selected>{{.InterfaceName}}({{.Address}})</option>
+                <option value="{{.ID}}" selected>{{.InterfaceName}}({{.Address}}){{if .Remote}} — hosted on {{.HostLabel}}{{end}}</option>
                 {{ else }}
-                <option value="{{.ID}}">{{.InterfaceName}}({{.Address}})</option>
+                <option value="{{.ID}}">{{.InterfaceName}}({{.Address}}){{if .Remote}} — hosted on {{.HostLabel}}{{end}}</option>
                 {{end}}
                 {{end}}
             </select>

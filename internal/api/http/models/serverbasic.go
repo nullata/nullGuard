@@ -8,4 +8,8 @@ type ServerBasic struct {
 	ID            uint   `json:"id"`
 	InterfaceName string `json:"interfaceName"`
 	Address       string `json:"address"`
+	// HostedOn (#37): owning instance name, nil = unclaimed. Rendered into
+	// the searchable-select labels so admins can tell at a glance which
+	// servers belong to this instance and which live elsewhere.
+	HostedOn *string `json:"hostedOn"`
 }
