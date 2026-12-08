@@ -43,12 +43,19 @@ func FetchServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// fetch-server is where the exec budget already lives (IsServerActive),
+	// so the drift check runs here and adds no new endpoint. list-servers
+	// stays DB-only on purpose: it is a bearer-token API every external
+	// caller hits and its tests assert it shells out to nothing.
 	isActive, _ := serverservice.IsServerActive(server)
+	drift := serverservice.CheckServerDrift(server)
 
 	responseData := models.ServerWithStatus{
-		Server:   server,
-		IsActive: isActive,
-		IsLocal:  serverservice.IsLocalHost(server),
+		Server:      server,
+		IsActive:    isActive,
+		IsLocal:     serverservice.IsLocalHost(server),
+		DriftState:  string(drift.State),
+		DriftDetail: drift.Detail,
 	}
 
 	httputil.SendJSONResponse(w, http.StatusOK, constants.StatusSuccess, "Server data", responseData)

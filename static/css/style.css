@@ -907,3 +907,41 @@ select.form-control,
     color: var(--text-muted);
     font-style: italic;
 }
+
+/* Config drift badge (#5): amber = on-disk conf out of step with the
+   database, red = the running interface differs from it. Muted grey is
+   used for the stopped-server pending case, where Deploy regenerates
+   the conf anyway. */
+.drift-badge {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.15rem 0.5rem;
+    border-radius: 10px;
+    vertical-align: middle;
+    cursor: help;
+}
+
+.drift-badge.pending {
+    background-color: rgba(255, 193, 7, 0.18);
+    color: #b58105;
+    border: 1px solid rgba(255, 193, 7, 0.55);
+}
+
+.drift-badge.pending-muted {
+    background-color: rgba(128, 128, 128, 0.12);
+    color: var(--text-muted);
+    border: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.drift-badge.drifted {
+    background-color: rgba(220, 53, 69, 0.14);
+    color: #b02a37;
+    border: 1px solid rgba(220, 53, 69, 0.5);
+}
+
+.drift-badge.unknown {
+    background-color: rgba(128, 128, 128, 0.12);
+    color: var(--text-muted);
+    border: 1px solid rgba(128, 128, 128, 0.35);
+}
