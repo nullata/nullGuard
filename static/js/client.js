@@ -121,6 +121,51 @@ $(document).ready(function () {
     });
   }
 
+  // key rotation (#39): new keypair in place (same client, IP, settings);
+  // the old key stops working as soon as it leaves the server's peer set
+  function rotateClientKeys(clientId, clientName, serverId, disabled) {
+    showModal(
+      "Rotate Keys",
+      "Rotate the keys of client " +
+        $("<div>").text(clientName).html() +
+        "? Its current config and QR code stop working immediately, and the " +
+        "device needs the new config. Other clients are not affected.",
+      {
+        showCloseButton: true,
+        showActionButton: true,
+        actionName: "Rotate",
+        actionStyle: "btn btn-warning",
+        status: "error",
+        onAction: function () {
+          $.ajax({
+            url: "/api/v1/rotate-client-keys",
+            type: "POST",
+            contentType: "application/json",
+            data: JSON.stringify({ clientId: clientId, serverId: serverId }),
+            success: function (response) {
+              var failed = response.message && response.message.indexOf("failed") !== -1;
+              showModal("Keys rotated", response.message, {
+                showCloseButton: true,
+                // a disabled client's QR endpoint answers 409
+                showActionButton: !disabled,
+                actionName: "Show new QR code",
+                actionStyle: "btn btn-primary",
+                status: failed ? "error" : "success",
+                onAction: function () {
+                  showQRCodeModal(serverId, clientId, clientName);
+                },
+              });
+              loadServerClients(serverId, { silent: true });
+            },
+            error: function (xhr, status, error) {
+              defaultModalError("Rotate keys", xhr, status);
+            },
+          });
+        },
+      },
+    );
+  }
+
   function deleteClient(clientId, clientName, serverId) {
     var server = $("#serverSelect");
     if (server.val() === serverId) {
@@ -256,6 +301,17 @@ $(document).ready(function () {
                 toggleClientEnabled(client.clientId, client.name, serverId, client.disabled);
               });
 
+            // rotate keys button
+            const $rotateButton = $("<button>")
+              .addClass("btn btn-client-action btn-client-rotate btn-md")
+              .attr("type", "button")
+              .attr("title", client.keyRotatedAt ? "Rotate Keys (last rotated " + client.keyRotatedAt + ")" : "Rotate Keys")
+              .append($("<i>").addClass("fas fa-key"))
+              .on("click", function (event) {
+                event.preventDefault();
+                rotateClientKeys(client.clientId, client.name, serverId, client.disabled);
+              });
+
             // qr code button
             const $qrButton = $("<button>")
               .addClass("btn btn-client-action btn-client-qr btn-md")
@@ -279,7 +335,7 @@ $(document).ready(function () {
               });
 
             // append buttons to button group
-            $buttonGroup.append($toggleButton);
+            $buttonGroup.append($toggleButton).append($rotateButton);
             // a disabled client's config/QR endpoints answer 409 — hide the
             // buttons so the UI matches what the API will accept
             if (!client.disabled) {

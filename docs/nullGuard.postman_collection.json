@@ -554,6 +554,46 @@
       "response": []
     },
     {
+      "name": "rotate-client-keys",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "YOUR-API-KEY-HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\r\n  \"clientId\": 1,\r\n  \"serverId\": 1\r\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:8080/api/v1/rotate-client-keys",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "v1",
+            "rotate-client-keys"
+          ]
+        },
+        "description": "Rotate a client's keypair in place: same client ID, IP and settings. The old public key leaves the server config and the running interface immediately (even with auto-apply off); other clients' tunnels are not disturbed. The device needs the new config/QR. A disabled client stays disabled."
+      },
+      "response": []
+    },
+    {
       "name": "get-client-config",
       "request": {
         "auth": {

@@ -54,6 +54,7 @@ func TestRouter_ProtectedRoutesRejectUnauthenticated(t *testing.T) {
 		{http.MethodDelete, "/api/v1/delete-server"},
 		{http.MethodPost, "/api/v1/load-clients"},
 		{http.MethodDelete, "/api/v1/delete-client"},
+		{http.MethodPost, "/api/v1/rotate-client-keys"},
 		{http.MethodPost, "/api/v1/tokens"},
 		{http.MethodGet, "/api/v1/tokens"},
 		{http.MethodPost, "/api/v1/logout"},
