@@ -78,6 +78,35 @@ $(document).ready(function () {
     }
   }
 
+  function updateDriftBadge(server) {
+    // #5: the database is the source of truth; the badge only reports how
+    // far disk/interface reality is from it. ok/remote show no badge.
+    var $badge = $("#driftBadge");
+    $badge.removeClass("pending pending-muted drifted unknown d-none").text("").attr("title", "");
+    if (server.IsLocal === false) return;
+    var detail = server.DriftDetail || "";
+    switch (server.DriftState) {
+      case "pending":
+        // muted when the interface is stopped: Deploy/start regenerates
+        // the conf anyway, the badge matters only for out-of-band starts
+        var muted = !server.IsActive;
+        $badge.addClass(muted ? "pending-muted" : "pending").text("Pending changes");
+        $badge.attr("title", detail + (muted
+          ? " — Deploy will apply it at the next start."
+          : " — the running server may need a restart only if the running interface also differs."));
+        break;
+      case "drifted":
+        $badge.addClass("drifted").text("Drifted");
+        $badge.attr("title", detail + " — Restart to apply the database state.");
+        break;
+      case "unknown":
+        $badge.addClass("unknown").text("Unknown");
+        $badge.attr("title", (detail || "drift could not be determined") + " — refresh the page.");
+        break;
+      // ok, never-deployed, remote: no badge
+    }
+  }
+
   function loadServerData(serverId) {
     if (serverId) {
       $.ajax({
@@ -124,6 +153,7 @@ $(document).ready(function () {
           // update server status and buttons (IsLocal: #37 ownership)
           updateServerStatus(response.data.IsActive, response.data.IsLocal);
           showOwnershipHint(response.data);
+          updateDriftBadge(response.data);
         },
         error: function (xhr, status, error) {
           defaultModalError("Load server", xhr, status);
@@ -147,6 +177,7 @@ $(document).ready(function () {
       data: JSON.stringify({ serverId: serverId }),
       success: function (response) {
         updateServerStatus(response.data.IsActive, response.data.IsLocal);
+        updateDriftBadge(response.data);
       },
     });
   }

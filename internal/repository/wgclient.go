@@ -26,7 +26,11 @@ func FetchClientByIdAndServerId(reqClient domain.Client) (domain.Client, error) 
 }
 func FetchServerClientsList(server domain.Server) ([]domain.Client, error) {
 	var clientList []domain.Client
-	result := database.DB.Where("server_id = ?", server.ID).Find(&clientList)
+	// Order by id: conf rendering order must not depend on SQLite's scan
+	// order (a future index could reorder rows), and the drift check
+	// byte-compares the rendered conf against the on-disk file. syncconf
+	// itself ignores peer order, so apply behavior is unaffected.
+	result := database.DB.Where("server_id = ?", server.ID).Order("id").Find(&clientList)
 	if result.Error != nil {
 		log.Printf("Error fetching clients: %v", result.Error)
 		return []domain.Client{}, result.Error

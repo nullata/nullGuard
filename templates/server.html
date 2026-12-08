@@ -36,6 +36,11 @@
         <button type="button" id="start" class="btn btn-success"><i class="fas fa-play me-2"></i>Deploy & Start</button>
         <button type="button" id="stop" class="btn btn-danger d-none"><i class="fas fa-stop me-2"></i>Stop</button>
         <button type="button" id="restart" class="btn btn-secondary d-none ms-2"><i class="fa-solid fa-arrow-rotate-right me-2"></i>Restart</button>
+        <!-- #5 drift badge lives next to the reconcile buttons: the badge and
+             the action it recommends sit on one line. (Not on the status row:
+             the status text/dot carry margin-bottom hacks that skew their
+             flex-centering, which pushed a badge in that row off-center.) -->
+        <span id="driftBadge" class="drift-badge d-none ms-3" title=""></span>
     </div>
 
     <hr>
