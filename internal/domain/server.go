@@ -4,6 +4,8 @@
 
 package domain
 
+import "time"
+
 type Server struct {
 	ID               uint    `gorm:"primaryKey"`
 	InterfaceName    string  `gorm:"type:varchar(100);not null;uniqueIndex:server_unique_name"`
@@ -25,6 +27,9 @@ type Server struct {
 	// omitted: nothing queries by hosted_on alone at meaningful scale
 	// (auto-start fetches all rows anyway).
 	HostedOn *string `gorm:"type:varchar(64)"`
+	// KeyRotatedAt records the last server key rotation (NULL = never
+	// rotated since creation). Informational only.
+	KeyRotatedAt *time.Time
 }
 
 func (Server) TableName() string {

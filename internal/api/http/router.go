@@ -108,6 +108,7 @@ func SetupRouter() *mux.Router {
 	protected.HandleFunc("/api/v1/deploy-server", servercontroller.DeployServer).Methods("POST")
 	protected.HandleFunc("/api/v1/stop-server", servercontroller.StopServer).Methods("POST")
 	protected.HandleFunc("/api/v1/restart-server", servercontroller.RestartServer).Methods("POST")
+	protected.HandleFunc("/api/v1/rotate-server-keys", servercontroller.RotateServerKeys).Methods("POST")
 	protected.HandleFunc("/api/v1/toggle-auto-restart", servercontroller.ToggleAutoRestart).Methods("POST")
 	protected.HandleFunc("/api/v1/reassign-server", servercontroller.ReassignServer).Methods("POST")
 
@@ -123,6 +124,7 @@ func SetupRouter() *mux.Router {
 	protected.HandleFunc("/api/v1/delete-client", clientcontroller.DeleteClient).Methods("DELETE")
 	protected.HandleFunc("/api/v1/update-client", clientcontroller.UpdateClient).Methods("PUT")
 	protected.HandleFunc("/api/v1/toggle-client-enabled", clientcontroller.ToggleClientEnabled).Methods("POST")
+	protected.HandleFunc("/api/v1/rotate-client-keys", clientcontroller.RotateClientKeys).Methods("POST")
 
 	protected.HandleFunc("/api/v1/set-create-client-session", clientcontroller.SetCreateClientSessionHandler).Methods("POST")
 	protected.HandleFunc("/api/v1/set-update-client-session", clientcontroller.SetClientSessionHandler).Methods("POST")

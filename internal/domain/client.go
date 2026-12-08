@@ -27,6 +27,12 @@ type Client struct {
 	// nothing queries on this column (clients are always listed per
 	// server), unlike RevokedAt where token lookups filter on it.
 	DisabledAt *time.Time
+
+	// KeyRotatedAt records the last in-place key rotation (NULL = never
+	// rotated since creation). Informational only: the rotation itself is
+	// the keypair swap, and configs/QRs are rendered from the row on every
+	// request, so there is no config version to bump.
+	KeyRotatedAt *time.Time
 }
 
 // IsDisabled reports whether the client is currently disabled.

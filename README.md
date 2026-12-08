@@ -14,7 +14,7 @@
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
 
-WireGuard VPN management application for creating and managing VPN servers and clients.
+<p align="center">WireGuard VPN management application for creating and managing VPN servers and clients.</p>
 
 ## Setup
 
@@ -816,9 +816,40 @@ Content-Type: application/json
 
 ---
 
+#### Rotate Server Keys
+
+Gives a server a new keypair. **Every client of the server stops connecting** until it gets its new config or QR code, because client configs pin the server's public key (disabled clients included). Configs and QR codes are rendered from the database, so the next download already carries the new server key. A running server is restarted with the new key, which drops all of its tunnels; a stopped server has its on-disk config rewritten and uses the new key when it is next started. This is a separate action from client key rotation on purpose. Requiring both `serverId` and `interfaceName` to match is the API-side confirmation; the web UI additionally asks you to type the interface name.
+
+```
+POST /api/v1/rotate-server-keys
+Content-Type: application/json
+```
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `serverId` | number | yes | ID of the server |
+| `interfaceName` | string | yes | Interface name of the server (must match `serverId`) |
+
+**Response:**
+
+```json
+{
+  "timestamp": "2025-01-01T12:00:00Z",
+  "status": "success",
+  "message": "Server keys rotated for wg0. The server was restarted with the new key. All 12 clients of this server need their new config or QR code: their current configs no longer connect.",
+  "data": null
+}
+```
+
+Answers `409` when the server is owned by another instance. If the new keys were saved but the restart failed, the response is a `500` whose message says the keys **were** rotated; start the server again once the cause is fixed.
+
+---
+
 #### Toggle Client Enabled
 
-Enables or disables a client without deleting it. A disabled client is removed from the server's generated config and from the running interface immediately (even when the server's auto-apply is off — disabling is treated as an access revoke; on a stopped server the on-disk config is rewritten so the peer cannot come back via an out-of-band `wg-quick up`), and its config/QR/zip download endpoints answer `409 Client is disabled` until it is re-enabled. The client row, keys and IP allocation are kept, so re-enabling restores access without re-issuing anything. Disable is not key rotation: authenticated admins still see the key material in the UI, and a previously downloaded config works again once re-enabled — rotate keys for a genuine compromise.
+Enables or disables a client without deleting it. A disabled client is removed from the server's generated config and from the running interface immediately (even when the server's auto-apply is off — disabling is treated as an access revoke; on a stopped server the on-disk config is rewritten so the peer cannot come back via an out-of-band `wg-quick up`), and its config/QR/zip download endpoints answer `409 Client is disabled` until it is re-enabled. The client row, keys and IP allocation are kept, so re-enabling restores access without re-issuing anything. Disable is not key rotation: authenticated admins still see the key material in the UI, and a previously downloaded config works again once re-enabled — rotate keys (`POST /api/v1/rotate-client-keys`) for a genuine compromise.
 
 ```
 POST /api/v1/toggle-client-enabled
@@ -845,6 +876,37 @@ Content-Type: application/json
 ```
 
 The `message` reports the apply outcome like create/update/delete-client: applied live, applied via a full restart, or applied at the next restart (interface stopped).
+
+---
+
+#### Rotate Client Keys
+
+Replaces a client's keypair in place: the client keeps its ID, IP allocation and settings, and only the keys change. The old public key is removed from the server's generated config and from the running interface immediately (even when the server's auto-apply is off — like disabling, rotation is an access revoke; on a stopped server the on-disk config is rewritten). That removal is what revokes a leaked config, so there is no config version: configs and QR codes are rendered from the database on every request, and the next download already carries the new key. Other clients' tunnels are not disturbed. The device must be given the new config or QR code. A disabled client stays disabled and simply has new keys when it is re-enabled.
+
+```
+POST /api/v1/rotate-client-keys
+Content-Type: application/json
+```
+
+**Request body:**
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `clientId` | number | yes | Client ID |
+| `serverId` | number | yes | Server ID the client belongs to |
+
+**Response:**
+
+```json
+{
+  "timestamp": "2025-01-01T12:00:00Z",
+  "status": "success",
+  "message": "Client keys rotated. The old key no longer works; other clients were not disturbed. Distribute the new config",
+  "data": null
+}
+```
+
+The `message` reports the apply outcome (applied live, applied via a full restart, or applied when the server is next started). If the live apply fails the response is still `200` (the new keys are saved) and the message says the old key may still be accepted. Answers `404` for an unknown client and `409` when the server is owned by another instance.
 
 ---
 
@@ -929,7 +991,7 @@ GET /api/v1/release-notes
   "status": "success",
   "message": "Release notes",
   "data": {
-    "version": "1.6.3",
+    "version": "1.6.4",
     "html": "<h4>Added</h4><ul><li>...</li></ul>",
     "unseen": false
   }
