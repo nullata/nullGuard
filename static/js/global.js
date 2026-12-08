@@ -102,6 +102,7 @@ function showModal(title, bodyContent, options = {}) {
   var existingModal = bootstrap.Modal.getInstance(modalEl);
   if (existingModal) {
     existingModal.dispose();
+    releaseModalScrollLock();
   }
   var modal = new bootstrap.Modal(modalEl, {
     backdrop: options.backdrop || "static", // prevents closing on outside click
@@ -116,6 +117,29 @@ function showModal(title, bodyContent, options = {}) {
       $(this).off("hidden.bs.modal"); // clean up event listener
     });
   }
+}
+
+// Bootstrap 5's dispose() on a modal that is still SHOWN (showModal called
+// from inside another modal's action, e.g. confirm -> result) never undoes
+// the page scroll lock: body keeps .modal-open and overflow:hidden. The next
+// show() then records "hidden" as the body's original overflow and restores
+// THAT on close, so the page can no longer scroll. Undo the lock here, using
+// the original values Bootstrap stashed in data-bs-* attributes, so the next
+// show() starts from a clean body. A no-op when no modal was open.
+function releaseModalScrollLock() {
+  var body = document.body;
+  body.classList.remove("modal-open");
+  ["overflow", "padding-right"].forEach(function (prop) {
+    var attr = "data-bs-" + prop;
+    // same rule as Bootstrap's own reset: no stash means it was unset
+    if (body.hasAttribute(attr)) {
+      body.style.setProperty(prop, body.getAttribute(attr));
+      body.removeAttribute(attr);
+    } else {
+      body.style.removeProperty(prop);
+    }
+  });
+  $(".modal-backdrop").remove();
 }
 
 // Helper function to hide the modal

@@ -55,11 +55,13 @@ $(document).ready(function () {
       $("#stop").addClass("d-none");
       $("#restart").addClass("d-none");
       $("#delete").addClass("d-none");
+      $("#rotateKeys").addClass("d-none");
       setFormEditable(false);
       return;
     }
     $("#serverStatusDot").removeClass("remote");
     $("#delete").removeClass("d-none");
+    $("#rotateKeys").removeClass("d-none");
     setFormEditable(true);
     if (isActive) {
       $("#serverStatusText").text("Active");
@@ -169,6 +171,63 @@ $(document).ready(function () {
       error: function (xhr, status) {
         defaultModalError("Toggle auto-restart", xhr, status);
       },
+    });
+  });
+
+  // server key rotation (#39): breaks EVERY client of the server, so the
+  // operator must type the interface name to confirm (the API also needs
+  // serverId + interfaceName to match the row)
+  $("#rotateKeys").on("click", function (event) {
+    event.preventDefault();
+    var serverId = $("#serverSelect").val();
+    var iface = typeof initialData !== "undefined" && initialData && initialData.interfaceName;
+    if (!serverId || !iface) return;
+
+    var $body = $("<div>")
+      .append(
+        $("<p>").text(
+          "Rotating the keys of " + iface + " gives the server a new keypair. " +
+          "EVERY client of this server stops connecting until it gets its new " +
+          "config or QR code. If the server is running it is restarted, which " +
+          "drops all of its tunnels."
+        )
+      )
+      .append($("<label>").attr("for", "rotateConfirmInput").text("Type " + iface + " to confirm:"))
+      .append($("<input>").attr({ type: "text", id: "rotateConfirmInput", autocomplete: "off" }).addClass("form-control mt-1"));
+
+    showModal("Rotate Server Keys", $body, {
+      showCloseButton: true,
+      showActionButton: true,
+      actionName: "Rotate keys",
+      actionStyle: "btn btn-danger",
+      status: "error",
+      onAction: function () {
+        if ($("#rotateConfirmInput").val() !== iface) return;
+        var $btn = $("#actionButton").prop("disabled", true);
+        $.ajax({
+          url: "/api/v1/rotate-server-keys",
+          method: "POST",
+          contentType: "application/json",
+          data: JSON.stringify({ serverId: serverId, interfaceName: iface }),
+          success: function (response) {
+            showModal("Server keys rotated", response.message, {
+              showCloseButton: true,
+              status: "success",
+            });
+            loadServerData(serverId); // show the new public key
+          },
+          error: function (xhr, status) {
+            $btn.prop("disabled", false);
+            defaultModalError("Rotate server keys", xhr, status);
+            loadServerData(serverId); // keys may have changed even on error
+          },
+        });
+      },
+    });
+
+    $("#actionButton").prop("disabled", true);
+    $("#rotateConfirmInput").on("input", function () {
+      $("#actionButton").prop("disabled", $(this).val() !== iface);
     });
   });
 

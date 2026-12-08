@@ -73,6 +73,9 @@
                 <label for="privateKey">Private Key{{template "tooltip" "Server's WireGuard private key. Auto-generated if left empty. Keep this secret."}}</label>
                 <input class="form-control" id="privateKey" name="privateKey" value="" disabled readonly></input>
             </div>
+            <div class="mb-3">
+                <a href="#" id="rotateKeys" class="text-warning"><i class="fas fa-key me-1"></i>Rotate server keys</a>
+            </div>
             <div class="form-group">
                 <label for="postUp">Post Up{{template "tooltip-with-cheatsheet" (mkCheat "Shell commands to run after the WireGuard interface comes up. Commonly used for iptables NAT/forwarding rules." "server-postup" "Server PostUp / PostDown")}}</label>
                 <textarea class="form-control" id="postUp" name="postUp" rows="3"></textarea>
