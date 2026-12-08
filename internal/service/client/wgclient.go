@@ -231,6 +231,10 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 		if client.DisabledAt != nil {
 			disabledAt = client.DisabledAt.UTC().Format(time.RFC3339)
 		}
+		keyRotatedAt := ""
+		if client.KeyRotatedAt != nil {
+			keyRotatedAt = client.KeyRotatedAt.UTC().Format(time.RFC3339)
+		}
 		rawClients = append(rawClients, models.RawClientData{
 			ID:            json.Number(fmt.Sprintf("%d", client.ID)),
 			Name:          client.Name,
@@ -244,6 +248,7 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 			TransferTx:    status.TransferTx,
 			Disabled:      client.IsDisabled(),
 			DisabledAt:    disabledAt,
+			KeyRotatedAt:  keyRotatedAt,
 		})
 	}
 
@@ -345,6 +350,35 @@ func SetClientDisabled(clientID uint, serverID uint, disabled bool) error {
 	}
 
 	return repository.SetClientDisabledAt(clientID, serverID, disabledAt)
+}
+
+// generateClientKeys is the keypair seam for RotateClientKeys; tests
+// replace it so they need no `wg` binary.
+var generateClientKeys = utils.GenerateWgKeys
+
+// RotateClientKeys replaces a client's keypair in place (#39): same row,
+// ID, IP and settings, so nothing that refers to the client breaks. Only
+// the three key columns are written (a concurrent edit of other fields is
+// never clobbered). The old key is revoked by its public key leaving the
+// generated server conf; callers push that to a running interface with
+// serverservice.ApplyClientChangesForced, as the enable/disable toggle
+// does, because rotation is a revoke action too. There is no config
+// version to bump: configs and QR codes are rendered from the row on every
+// request, so the next download already carries the new key. A disabled
+// client stays disabled; it just gets new keys for when it comes back.
+func RotateClientKeys(clientID uint, serverID uint) error {
+	if err := assertClientServerOwnership(serverID); err != nil {
+		return err
+	}
+	privateKey, publicKey, err := generateClientKeys("client")
+	if err != nil {
+		return fmt.Errorf("failed to generate client keys: %w", err)
+	}
+	privateKey, publicKey = strings.TrimSpace(privateKey), strings.TrimSpace(publicKey)
+	if privateKey == "" || publicKey == "" {
+		return fmt.Errorf("failed to generate client keys: empty key")
+	}
+	return repository.RotateClientKeys(clientID, serverID, publicKey, privateKey, time.Now())
 }
 
 // CreateClient creates a new client in the database

@@ -140,3 +140,25 @@ func UpdateClient(client *domain.Client) error {
 	}
 	return nil
 }
+
+// RotateClientKeys swaps a client's keypair and stamps key_rotated_at as
+// one column-scoped UPDATE (never a whole-row Save, so concurrent edits of
+// other fields survive). Returns gorm.ErrRecordNotFound when the client
+// does not exist or does not belong to the server.
+func RotateClientKeys(clientID uint, serverID uint, publicKey, privateKey string, rotatedAt time.Time) error {
+	res := database.DB.Model(&domain.Client{}).
+		Where("id = ? AND server_id = ?", clientID, serverID).
+		Updates(map[string]interface{}{
+			"public_key":     publicKey,
+			"private_key":    privateKey,
+			"key_rotated_at": rotatedAt,
+		})
+	if res.Error != nil {
+		log.Printf("Error rotating client keys: %v", res.Error)
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound // client not found or doesn't belong to server
+	}
+	return nil
+}

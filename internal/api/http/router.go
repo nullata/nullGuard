@@ -123,6 +123,7 @@ func SetupRouter() *mux.Router {
 	protected.HandleFunc("/api/v1/delete-client", clientcontroller.DeleteClient).Methods("DELETE")
 	protected.HandleFunc("/api/v1/update-client", clientcontroller.UpdateClient).Methods("PUT")
 	protected.HandleFunc("/api/v1/toggle-client-enabled", clientcontroller.ToggleClientEnabled).Methods("POST")
+	protected.HandleFunc("/api/v1/rotate-client-keys", clientcontroller.RotateClientKeys).Methods("POST")
 
 	protected.HandleFunc("/api/v1/set-create-client-session", clientcontroller.SetCreateClientSessionHandler).Methods("POST")
 	protected.HandleFunc("/api/v1/set-update-client-session", clientcontroller.SetClientSessionHandler).Methods("POST")

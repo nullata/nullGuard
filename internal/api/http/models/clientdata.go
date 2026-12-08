@@ -24,5 +24,6 @@ type RawClientData struct {
 	TransferRx         int64       `json:"transferRx"`
 	TransferTx         int64       `json:"transferTx"`
 	Disabled           bool        `json:"disabled"`
-	DisabledAt         string      `json:"disabledAt"` // RFC3339 when disabled, "" when enabled
+	DisabledAt         string      `json:"disabledAt"`   // RFC3339 when disabled, "" when enabled
+	KeyRotatedAt       string      `json:"keyRotatedAt"` // RFC3339 of the last key rotation, "" if never rotated
 }
