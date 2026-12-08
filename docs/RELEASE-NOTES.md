@@ -2,6 +2,18 @@
 
 All notable changes to nullGuard are documented here.
 
+## [1.6.4] - 2026-12-08
+
+Headline: rotate a client's or a server's WireGuard keys with one click.
+
+### Added
+- **Client key rotation** ([#39](../../issues/39)): each client card has a key button; the API endpoint is `POST /api/v1/rotate-client-keys` with `{clientId, serverId}`. The client gets a new keypair **in place**: same client, same IP, same settings (DNS, keepalive, full-tunnel, exposed LANs). Only the keys change, so scripts and firewall rules that refer to the client keep working. The old key stops working right away: like disable (1.6.1), rotation applies live even with auto-apply off, via `wg syncconf` without disturbing anyone else's tunnel, and on a stopped server the on-disk `<iface>.conf` is rewritten so an out-of-band `wg-quick up` cannot re-admit the old key. After rotating, the UI offers the new QR code; the device needs the new config. Downloads and QR codes always reflect the current keys, so there is nothing else to invalidate. A disabled client gets new keys and stays disabled. This is the answer to a lost or compromised device: unlike disable, a previously downloaded config never works again.
+- **Server key rotation** ([#39](../../issues/39)): **Rotate server keys** on the server page; the API endpoint is `POST /api/v1/rotate-server-keys` with `{serverId, interfaceName}` (both must match, like deploy/stop/restart). This gives the server a new keypair, and **every client of that server needs its new config**, because client configs contain the server's public key. The UI therefore asks you to type the interface name to confirm, and the response says how many clients are affected. A running server is restarted with the new key (all of its tunnels drop until the clients have their new configs); a stopped server uses the new key at its next start. If the new keys were saved but the restart failed, the response is a `500` that says the keys **were** rotated. Hidden for servers hosted on another instance (#37).
+- Schema: new nullable `key_rotated_at` column on `client` and `server`, added automatically at startup (AutoMigrate). The client list JSON carries it as `keyRotatedAt`, shown on hover over the key button. Additive only.
+
+### Fixed
+- The page could no longer scroll after a dialog that opens another dialog (a confirmation followed by its result or an error), e.g. after deleting a client failed. The second dialog now releases the scroll lock left by the first.
+
 ## [1.6.3] - 2026-12-07
 
 Headline: several nullGuard instances can now share one database — each server belongs to one host. (1.6.2 was never published separately, so this release ships both: the searchable server picker below under 1.6.2, and multi-host ownership here.)
