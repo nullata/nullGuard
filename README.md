@@ -14,7 +14,7 @@
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
 
-WireGuard VPN management application for creating and managing VPN servers and clients.
+<p align="center">WireGuard VPN management application for creating and managing VPN servers and clients.</p>
 
 ## Setup
 
