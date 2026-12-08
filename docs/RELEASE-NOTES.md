@@ -2,6 +2,19 @@
 
 All notable changes to nullGuard are documented here.
 
+## [1.6.5] - 2026-12-09
+
+Headline: when a server's config on disk or the running interface drifts away from the database, the server page says so.
+
+### Added
+- **Config drift detection** ([#42](../../issues/42)): the database is nullGuard's single source of intent — the `<iface>.conf` on disk and the running interface are derived artifacts. Until now divergence was invisible: a client edited with auto-apply off sat unapplied, and an out-of-band `wg set` or hand-edit could leave the live server serving a different config with no sign in the UI. The server page now shows a badge on the Deploy/Stop/Restart row, refreshed by the existing 30-second status poll:
+  - **Pending changes** (amber): the config file on disk no longer matches what the database would render — a client edited while auto-apply is off, a hand-edited conf, or a conf whose permissions are looser than `0600`. The tooltip says whether the running interface already matches, so a cosmetic file-only difference never baits you into a tunnel-dropping restart.
+  - **Drifted** (red): the running interface itself differs from the database — a peer missing or added out-of-band, changed routed addresses (an in-subnet `/32` hand-move included), keepalive mismatch, a **preshared key nullGuard never set**, a different private key, or a different listen port. All of this comes from one `wg show <iface> dump` snapshot.
+  - No badge for never-deployed servers or servers owned by another instance (#37); a read failure shows **Unknown** rather than claiming all is clean.
+  - The tooltip describes findings by client name and count — it never shows config contents, private keys, or preshared key values. The fix is always the existing **Deploy/Restart** button: reconciliation stays one-directional (push the database outward), nullGuard never imports hand-edits back in, and there is no new endpoint to invoke.
+  - API: `POST /api/v1/fetch-server` responses gain `DriftState` (`ok`/`pending`/`drifted`/`never-deployed`/`unknown`/`remote`) and `DriftDetail`. Additive only. No schema changes.
+- **Server config files are now written atomically**: each `<iface>.conf` write goes to a temp file and is renamed into place, so a deploy never leaves a half-written config that an out-of-band `wg-quick up` could load. The write also tightens a pre-existing file's mode to `0600` — a config holding a private key can no longer linger world-readable because someone created it by hand first.
+
 ## [1.6.4] - 2026-12-08
 
 Headline: rotate a client's or a server's WireGuard keys with one click.

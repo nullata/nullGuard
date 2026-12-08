@@ -437,10 +437,14 @@ Content-Type: application/json
     "SupernetCidr": null,
     "DefaultKeepalive": 30,
     "AutoRestart": false,
-    "IsActive": true
+    "IsActive": true,
+    "DriftState": "ok",
+    "DriftDetail": ""
   }
 }
 ```
+
+> `DriftState` classifies how far this host's config file and running interface are from the database: `ok`, `pending` (the file on disk differs — Deploy/start applies it), `drifted` (the running interface differs — Restart to reconcile), `never-deployed`, `unknown` (a read failed; check again), or `remote` (owned by another instance, #37). `DriftDetail` is a human-readable summary of what differs — names and counts only, never config contents or key material.
 
 ---
 
@@ -993,7 +997,7 @@ GET /api/v1/release-notes
   "status": "success",
   "message": "Release notes",
   "data": {
-    "version": "1.6.4",
+    "version": "1.6.5",
     "html": "<h4>Added</h4><ul><li>...</li></ul>",
     "unseen": false
   }
