@@ -108,6 +108,7 @@ func SetupRouter() *mux.Router {
 	protected.HandleFunc("/api/v1/deploy-server", servercontroller.DeployServer).Methods("POST")
 	protected.HandleFunc("/api/v1/stop-server", servercontroller.StopServer).Methods("POST")
 	protected.HandleFunc("/api/v1/restart-server", servercontroller.RestartServer).Methods("POST")
+	protected.HandleFunc("/api/v1/rotate-server-keys", servercontroller.RotateServerKeys).Methods("POST")
 	protected.HandleFunc("/api/v1/toggle-auto-restart", servercontroller.ToggleAutoRestart).Methods("POST")
 	protected.HandleFunc("/api/v1/reassign-server", servercontroller.ReassignServer).Methods("POST")
 

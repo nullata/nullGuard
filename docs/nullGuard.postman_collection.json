@@ -178,6 +178,46 @@
       "response": []
     },
     {
+      "name": "rotate-server-keys",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "YOUR-API-KEY-HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\r\n  \"serverId\": 1,\r\n  \"interfaceName\": \"wg0\"\r\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:8080/api/v1/rotate-server-keys",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "v1",
+            "rotate-server-keys"
+          ]
+        },
+        "description": "Give the server a new keypair. EVERY client of the server needs a new config/QR afterwards (their configs pin the server public key). A running server is restarted (all tunnels drop); a stopped one has its on-disk config rewritten. serverId and interfaceName must both match."
+      },
+      "response": []
+    },
+    {
       "name": "toggle-auto-restart",
       "request": {
         "auth": {
