@@ -94,9 +94,18 @@
             <label class="form-check-label" for="useServerDns">Use Server DNS</label>
         </div>
         <div class="form-group">
+            <label for="mtu">MTU{{template "tooltip" "Optional. Tunnel MTU written to this client's config. Leave empty to use WireGuard's default (1420). Try 1412 on PPPoE or 1280 on mobile data / nested VPNs if connections stall. 1280-9000."}}</label>
+            <input type="number" class="form-control" id="mtu" name="mtu" min="1280" max="9000" value="{{with .ClientData.Mtu}}{{.}}{{end}}"
+                placeholder="default (1420)">
+        </div>
+        <div class="form-group">
             <label for="keepalive">Keepalive{{template "tooltip" "Persistent keepalive interval in seconds (0-600). Sends periodic packets to keep the connection alive behind NAT/firewalls."}}</label>
             <input type="number" class="form-control" id="keepalive" name="keepalive" value="{{.ClientData.Keepalive}}"
                 required>
+        </div>
+        <div class="form-group">
+            <label>Preshared Key{{template "tooltip" "Optional extra secret mixed into every handshake. The same key is in the server's [Peer] block and in this client's config, and both sides must match: a device whose config predates enabling, regenerating or disabling the PSK stops connecting within ~2-3 minutes until it imports the new config or QR code. Manage it with the lock button on the client card."}}</label>
+            <div class="form-control-plaintext">{{if .ClientHasPsk}}<i class="fas fa-lock me-1"></i>Enabled{{else}}<i class="fas fa-lock-open me-1"></i>Off{{end}}</div>
         </div>
         <button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save</button> <!-- clears the client object from the cookie -->
         <span class="wide-span"></span>

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"nullguard/internal/api/http/models"
 	"nullguard/internal/domain"
 	"nullguard/internal/testutil"
 )
@@ -67,6 +68,41 @@ func TestGenerateClientConfig_OptionalLinesOmitted(t *testing.T) {
 	}
 	if strings.Contains(got, "PersistentKeepalive") {
 		t.Fatalf("keepalive 0 must produce no PersistentKeepalive line:\n%s", got)
+	}
+	if strings.Contains(got, "MTU") {
+		t.Fatalf("unset MTU must produce no MTU line:\n%s", got)
+	}
+}
+
+func TestGenerateClientConfig_MtuInInterface(t *testing.T) {
+	testutil.NewTestDB(t)
+	srv := seedUtilServer(t, "wg2", "10.10.0.1/24", 51822)
+	mtu := 1280
+	c := domain.Client{
+		Name: "laptop", PrivateKey: "PRIV", AddressCidr: "10.10.0.2/32",
+		AllowedIps: "10.10.0.0/24", ServerID: srv.ID, Mtu: &mtu,
+	}
+	got, err := GenerateClientConfig(c)
+	if err != nil {
+		t.Fatalf("GenerateClientConfig: %v", err)
+	}
+	iface, _, _ := strings.Cut(got, "[Peer]")
+	if !strings.Contains(iface, "MTU = 1280\n") {
+		t.Fatalf("MTU line missing from [Interface]:\n%s", got)
+	}
+}
+
+func TestConvertRawToClient_Mtu(t *testing.T) {
+	c, err := ConvertRawToClient(models.RawClientData{Mtu: ""})
+	if err != nil || c.Mtu != nil {
+		t.Fatalf("empty mtu must be nil, got %v err=%v", c.Mtu, err)
+	}
+	c, err = ConvertRawToClient(models.RawClientData{Mtu: "1412"})
+	if err != nil || c.Mtu == nil || *c.Mtu != 1412 {
+		t.Fatalf("mtu 1412 not parsed: %v err=%v", c.Mtu, err)
+	}
+	if _, err := ConvertRawToClient(models.RawClientData{Mtu: "abc"}); err == nil {
+		t.Fatal("non-numeric mtu accepted")
 	}
 }
 

@@ -49,6 +49,17 @@ function sortClientList() {
   $list.append(items);
 }
 
+// isPskChangedRecently flags a PSK change recent enough that the device
+// has probably NOT re-imported its config yet. 24h window: far beyond the
+// ~2–3 min rekey grace, so anything older has had ample time — and a
+// stale hint left on forever would be noise.
+function isPskChangedRecently(pskChangedAt) {
+  if (!pskChangedAt) return false;
+  var changed = new Date(pskChangedAt).getTime();
+  if (isNaN(changed)) return false;
+  return Date.now() - changed < 24 * 60 * 60 * 1000;
+}
+
 function formatHandshakeAge(lastHandshake) {
   if (!lastHandshake || lastHandshake <= 0) return "Last handshake: never";
   var seconds = Math.max(0, Math.floor(Date.now() / 1000 - lastHandshake));
@@ -166,6 +177,72 @@ $(document).ready(function () {
     );
   }
 
+  // per-client preshared key (#44). "generate" on a client that
+  // already has a PSK is the regenerate action; the value is always
+  // generated server-side.
+  function setClientPsk(clientId, clientName, serverId, action, clientIsDisabled) {
+    var isOff = action === "off";
+    $.ajax({
+      url: "/api/v1/client-psk",
+      type: "POST",
+      contentType: "application/json",
+      data: JSON.stringify({ clientId: clientId, serverId: serverId, action: action }),
+      success: function (response) {
+        var failed = response.message && response.message.indexOf("failed") !== -1;
+        var noOp = !failed && response.message && response.message.indexOf("nothing changed") !== -1;
+        showModal(isOff ? "PSK disabled" : "PSK updated", response.message, {
+          showCloseButton: true,
+          // the device needs the new config either way (with or without
+          // the PSK); a disabled client's QR endpoint answers 409
+          showActionButton: !clientIsDisabled && !noOp,
+          actionName: "Show new QR code",
+          actionStyle: "btn btn-primary",
+          status: failed ? "error" : "success",
+          onAction: function () {
+            showQRCodeModal(serverId, clientId, clientName);
+          },
+        });
+        loadServerClients(serverId, { silent: true });
+      },
+      error: function (xhr, status) {
+        defaultModalError("Preshared key", xhr, status);
+      },
+    });
+  }
+
+  // one confirmation modal: Enable when off; Regenerate + Disable when set
+  function openPskMenu(clientId, clientName, serverId, hasPsk, clientIsDisabled) {
+    var name = $("<div>").text(clientName).html();
+    var body =
+      "<p>A preshared key mixes an extra secret into every handshake of <strong>" + name +
+      "</strong>. The same key goes into the server config and this client's config.</p>" +
+      "<p class=\"mb-0\">" +
+      (hasPsk ? "Regenerating or disabling it" : "Enabling it") +
+      " makes the device's current config stop working within ~2–3 minutes, until it " +
+      "imports the new config or QR code. Other clients are normally not affected.</p>";
+
+    showModal(hasPsk ? "Preshared key" : "Enable PSK", body, {
+      showCloseButton: true,
+      showActionButton: true,
+      actionName: hasPsk ? "Regenerate" : "Enable",
+      actionStyle: hasPsk ? "btn btn-warning" : "btn btn-primary",
+      status: "error",
+      onAction: function () {
+        setClientPsk(clientId, clientName, serverId, "generate", clientIsDisabled);
+      },
+    });
+
+    if (hasPsk) {
+      $('<button type="button" class="btn btn-danger me-auto">')
+        .append($("<i>").addClass("fas fa-lock-open me-2"))
+        .append("Disable PSK")
+        .on("click", function () {
+          setClientPsk(clientId, clientName, serverId, "off", clientIsDisabled);
+        })
+        .prependTo("#modal .modal-footer");
+    }
+  }
+
   function deleteClient(clientId, clientName, serverId) {
     var server = $("#serverSelect");
     if (server.val() === serverId) {
@@ -241,6 +318,32 @@ $(document).ready(function () {
                   .attr("title", client.disabledAt ? "Disabled since " + client.disabledAt : "Disabled")
                   .text("Disabled")
               : null;
+            // PSK indicator (#44): a small lock badge when a preshared
+            // key is set, plus a "redistribute config" warning while the
+            // current config is likely stale (PSK changed recently and the
+            // device has not re-imported — we cannot know that, so it is a
+            // time-boxed hint, not an alert).
+            const $pskBadge = client.presharedKeyEnabled
+              ? $("<span>")
+                  .addClass("badge bg-secondary client-psk-badge ms-2")
+                  .attr("title", client.pskChangedAt
+                    ? "Preshared key enabled (changed " + client.pskChangedAt + ")"
+                    : "Preshared key enabled")
+                  .append($("<i>").addClass("fas fa-lock me-1"))
+                  .append("PSK")
+              : null;
+            // The stale warning must fire on a DISABLE too: clearing a PSK
+            // breaks the device just as much as rotating one, because its
+            // config still carries a key the server no longer accepts. So
+            // the condition is "changed recently", not "has a key".
+            const $pskStaleBadge = client.pskChangedAt && isPskChangedRecently(client.pskChangedAt)
+              ? $("<span>")
+                  .addClass("badge bg-warning text-dark client-psk-stale-badge ms-2")
+                  .attr("title", client.presharedKeyEnabled
+                    ? "The preshared key changed recently — make sure the device re-imported its new config, or it cannot connect"
+                    : "The preshared key was cleared recently — the device must re-import its config (without a PSK), or it cannot connect")
+                  .text("Redistribute config")
+              : null;
             const $cardTitleLink = $("<a>")
               .attr("href", "#")
               .addClass("client-edit-link")
@@ -268,6 +371,12 @@ $(document).ready(function () {
             $cardTitle.append($cardTitleLink);
             if ($disabledBadge) {
               $cardTitle.append($disabledBadge);
+            }
+            if ($pskBadge) {
+              $cardTitle.append($pskBadge);
+            }
+            if ($pskStaleBadge) {
+              $cardTitle.append($pskStaleBadge);
             }
 
             // button group
@@ -312,6 +421,21 @@ $(document).ready(function () {
                 rotateClientKeys(client.clientId, client.name, serverId, client.disabled);
               });
 
+            // preshared key button (#44): enable / regenerate / disable.
+            // The icon reflects the current state — a locked padlock when a
+            // PSK is set, an open one when off.
+            const $pskButton = $("<button>")
+              .addClass("btn btn-client-action btn-client-psk btn-md")
+              .attr("type", "button")
+              .attr("title", client.presharedKeyEnabled
+                ? (client.pskChangedAt ? "Preshared key (changed " + client.pskChangedAt + ") — regenerate or disable" : "Preshared key enabled — regenerate or disable")
+                : "Enable preshared key")
+              .append($("<i>").addClass(client.presharedKeyEnabled ? "fas fa-lock" : "fas fa-lock-open"))
+              .on("click", function (event) {
+                event.preventDefault();
+                openPskMenu(client.clientId, client.name, serverId, client.presharedKeyEnabled, client.disabled);
+              });
+
             // qr code button
             const $qrButton = $("<button>")
               .addClass("btn btn-client-action btn-client-qr btn-md")
@@ -335,7 +459,7 @@ $(document).ready(function () {
               });
 
             // append buttons to button group
-            $buttonGroup.append($toggleButton).append($rotateButton);
+            $buttonGroup.append($toggleButton).append($rotateButton).append($pskButton);
             // a disabled client's config/QR endpoints answer 409 — hide the
             // buttons so the UI matches what the API will accept
             if (!client.disabled) {

@@ -125,6 +125,9 @@ func SetupRouter() *mux.Router {
 	protected.HandleFunc("/api/v1/update-client", clientcontroller.UpdateClient).Methods("PUT")
 	protected.HandleFunc("/api/v1/toggle-client-enabled", clientcontroller.ToggleClientEnabled).Methods("POST")
 	protected.HandleFunc("/api/v1/rotate-client-keys", clientcontroller.RotateClientKeys).Methods("POST")
+	// tri-state PSK toggle (#44): dedicated endpoint, deliberately NOT
+	// a field on create/update — see models.ClientPskData for why
+	protected.HandleFunc("/api/v1/client-psk", clientcontroller.SetClientPsk).Methods("POST")
 
 	protected.HandleFunc("/api/v1/set-create-client-session", clientcontroller.SetCreateClientSessionHandler).Methods("POST")
 	protected.HandleFunc("/api/v1/set-update-client-session", clientcontroller.SetClientSessionHandler).Methods("POST")

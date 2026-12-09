@@ -5,6 +5,8 @@
 package utils
 
 import (
+	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,3 +141,58 @@ func TestWriteToFile_NoTempLitter(t *testing.T) {
 		t.Fatalf("leftover files: %v", names)
 	}
 }
+
+// GeneratePresharedKey (#44): a PSK is 32 bytes of crypto/rand,
+// base64-encoded — byte-identical in shape to `wg genpsk` output. Any
+// 32 bytes are valid (no clamping; that is genkey's job). A rand failure
+// must be fatal: a half-entropy PSK must never be stored.
+func TestGeneratePresharedKey_Shape(t *testing.T) {
+	key, err := GeneratePresharedKey()
+	if err != nil {
+		t.Fatalf("GeneratePresharedKey: %v", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(key)
+	if err != nil {
+		t.Fatalf("key is not standard base64 (%q): %v", key, err)
+	}
+	if len(raw) != 32 {
+		t.Fatalf("decoded length = %d, want 32", len(raw))
+	}
+}
+
+// Two consecutive keys must differ: a PSK that repeats across clients
+// (or across regenerate calls) would defeat the point of the feature.
+func TestGeneratePresharedKey_Unique(t *testing.T) {
+	seen := make(map[string]bool, 8)
+	for i := 0; i < 8; i++ {
+		key, err := GeneratePresharedKey()
+		if err != nil {
+			t.Fatalf("GeneratePresharedKey: %v", err)
+		}
+		if seen[key] {
+			t.Fatal("GeneratePresharedKey returned a duplicate key")
+		}
+		seen[key] = true
+	}
+}
+
+// A crypto/rand failure must surface as an error, never a partial key.
+// Mutation check: making the function ignore the rand error and return
+// the zero key fails this test.
+func TestGeneratePresharedKey_RandFailureIsFatal(t *testing.T) {
+	orig := cr
+	cr = failReader{}
+	t.Cleanup(func() { cr = orig })
+
+	key, err := GeneratePresharedKey()
+	if err == nil {
+		t.Fatalf("rand failure must error, got key %q", key)
+	}
+	if key != "" {
+		t.Fatalf("failed generation must not return a key, got %q", key)
+	}
+}
+
+type failReader struct{}
+
+func (failReader) Read(p []byte) (int, error) { return 0, errors.New("rand broken") }

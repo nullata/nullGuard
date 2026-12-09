@@ -61,74 +61,6 @@ type DriftResult struct {
 	Detail string
 }
 
-// livePeer is one peer exactly as the running interface reports it, from
-// `wg show <iface> dump` (8 tab-separated fields: public key, preshared
-// key, endpoint, allowed ips, handshake, rx, tx, persistent keepalive).
-type livePeer struct {
-	allowedIPs []string // canonical masked CIDRs
-	pskSet     bool     // wg prints "(none)" when no PSK is configured
-	keepalive  string   // raw field: "off" or seconds
-}
-
-// liveInterface is the interface row of the dump (4 fields: private key,
-// public key, listen port, fwmark) plus its peers.
-type liveInterface struct {
-	privateKey string
-	listenPort string
-	peers      map[string]livePeer
-}
-
-// liveInterfaceFromDump runs one `wg show <iface> dump` and parses the
-// full picture — the interface key/port AND every peer — from a single
-// consistent snapshot (two separate wg calls would read different
-// instants). Fails closed: any unparsable line is an error, and the
-// caller must classify that as unknown, never clean.
-//
-// Key-safety rule: the interface row's private key is returned for
-// comparison but error paths must NEVER quote the interface row (the
-// existing peerAllowedIPsFromDump quotes offending lines with %q; this
-// parser must not).
-func liveInterfaceFromDump(interfaceName string) (*liveInterface, error) {
-	out, err := execWgShowDump(interfaceName)
-	if err != nil {
-		return nil, fmt.Errorf("wg show %s dump: %w", interfaceName, err)
-	}
-
-	live := &liveInterface{peers: make(map[string]livePeer)}
-	for i, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		switch {
-		case len(fields) == 4:
-			// interface row: priv, pub, port, fwmark. Only the first is
-			// the live one; keep it, ignore any unexpected extra rows.
-			if live.privateKey == "" {
-				live.privateKey = strings.TrimSpace(fields[0])
-				live.listenPort = strings.TrimSpace(fields[2])
-			}
-		case len(fields) >= 8 && fields[0] == "public key":
-			// defensive: wireguard-tools prints no header rows, but one
-			// must never be parsed as a peer
-		case len(fields) >= 8:
-			live.peers[fields[0]] = livePeer{
-				allowedIPs: canonicalAllowedIPs(splitAllowedIPs(fields[3])),
-				pskSet:     strings.TrimSpace(fields[1]) != "(none)" && strings.TrimSpace(fields[1]) != "",
-				keepalive:  strings.TrimSpace(fields[7]),
-			}
-		default:
-			// the offending line may be an interface row: never echo it
-			return nil, fmt.Errorf("wg show %s dump: unexpected line %d (%d tab-separated fields)",
-				interfaceName, i, len(fields))
-		}
-	}
-	if live.privateKey == "" {
-		return nil, fmt.Errorf("wg show %s dump: no interface row", interfaceName)
-	}
-	return live, nil
-}
-
 // canonicalAllowedIPs masks every parseable CIDR to its network form so
 // the desired and live sides compare equal regardless of how each side
 // spelled the host bits. Unparseable entries pass through verbatim: they
@@ -154,7 +86,10 @@ func canonicalSet(cidrs []string) map[string]bool {
 // desiredPeers builds the per-peer picture the DB intends, using the SAME
 // builders as conf generation (peersForConf + peerAllowedIPs), so the
 // drift check and the renderer can never disagree about what "correct"
-// means. AllowedIPs are canonicalized on both sides.
+// means. AllowedIPs are canonicalized on both sides. PSKs: a client with
+// one expects the live interface to hold the SAME value (compared in
+// diffLive with subtle.ConstantTimeCompare); a client without one expects
+// no PSK on the live peer.
 func desiredPeers(clients []domain.Client) map[string]livePeer {
 	peers := peersForConf(clients)
 	out := make(map[string]livePeer, len(peers))
@@ -163,11 +98,19 @@ func desiredPeers(clients []domain.Client) map[string]livePeer {
 		if c.Keepalive > 0 {
 			keepalive = fmt.Sprintf("%d", c.Keepalive)
 		}
-		out[c.PublicKey] = livePeer{
+		live := livePeer{
 			allowedIPs: canonicalAllowedIPs(splitAllowedIPs(peerAllowedIPs(c))),
-			pskSet:     false, // nullGuard never sets preshared keys
+			pskState:   pskUnset,
 			keepalive:  keepalive,
 		}
+		if c.HasPresharedKey() {
+			// The DB value is a generated base64 string; treat it as
+			// pskKnown unconditionally — a hand-edited DB row with a
+			// malformed value simply never matches (drift, correctly).
+			live.psk = *c.PresharedKey
+			live.pskState = pskKnown
+		}
+		out[c.PublicKey] = live
 	}
 	return out
 }
@@ -209,11 +152,28 @@ func diffLive(server domain.Server, live *liveInterface, clients []domain.Client
 		if got.keepalive != want.keepalive {
 			findings = append(findings, fmt.Sprintf("keepalive differs for %s", clientName(clients, pub)))
 		}
-		if got.pskSet {
-			// nullGuard never sets PSKs, so any live PSK was injected
-			// out-of-band — always drift worth surfacing.
-			findings = append(findings, fmt.Sprintf("a preshared key is set on %s that nullGuard did not add",
-				clientName(clients, pub)))
+		if got.pskState != pskUnknown && !pskMatches(want.psk, want.pskState, got.psk, got.pskState) {
+			// name-only finding: the value must never surface. Distinct
+			// cases worth telling apart in the UI:
+			//   - DB wants a PSK, live holds a different one (stale
+			//     after a regenerate, or hand-set out-of-band);
+			//   - DB wants a PSK, live has none (apply pending/failed);
+			//   - DB wants none, live has one (out-of-band injection).
+			name := clientName(clients, pub)
+			switch {
+			case want.pskState == pskKnown && got.pskState == pskKnown:
+				findings = append(findings, fmt.Sprintf("preshared key differs for %s", name))
+			case want.pskState == pskKnown:
+				findings = append(findings, fmt.Sprintf("preshared key is missing on the running server for %s", name))
+			default:
+				findings = append(findings, fmt.Sprintf("a preshared key is set on %s that nullGuard did not add", name))
+			}
+		}
+		if got.pskState == pskUnknown {
+			// value-free log line: the field token must never be echoed
+			log.Printf("Drift check for %s: preshared key state unreadable for peer %s (unexpected value; PSK not judged)",
+				server.InterfaceName, clientName(clients, pub))
+			findings = append(findings, fmt.Sprintf("preshared key state could not be read for %s", clientName(clients, pub)))
 		}
 	}
 

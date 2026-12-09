@@ -79,9 +79,23 @@ func ConvertRawToClient(rawData models.RawClientData) (domain.Client, error) {
 		keepalive = &defaultKeepalive
 	}
 
-	return BuildClientObj(rawData.Name, rawData.PublicKey, rawData.PrivateKey,
-		rawData.AddressCidr, rawData.AllowedIps, rawData.DnsServers, rawData.ExposedLans, rawData.FullTunnel, idPtr, keepalive, serverID), nil
+	mtu, err := httputil.ConvertJsonNumToIntPtr(rawData.Mtu)
+	if err != nil {
+		return domain.Client{}, fmt.Errorf("invalid MTU: %w", err)
+	}
+
+	client := BuildClientObj(rawData.Name, rawData.PublicKey, rawData.PrivateKey,
+		rawData.AddressCidr, rawData.AllowedIps, rawData.DnsServers, rawData.ExposedLans, rawData.FullTunnel, idPtr, keepalive, serverID)
+	client.Mtu = mtu
+	return client, nil
 }
+
+// Client MTU bounds: 1280 is the IPv6 minimum (WireGuard refuses lower
+// on a dual-stack interface); 9000 covers jumbo-frame LANs.
+const (
+	MinClientMtu = 1280
+	MaxClientMtu = 9000
+)
 
 func Validate(client *domain.Client) error {
 	client.Name = strings.TrimSpace(client.Name)
@@ -197,6 +211,10 @@ func Validate(client *domain.Client) error {
 		}
 	}
 
+	if client.Mtu != nil && (*client.Mtu < MinClientMtu || *client.Mtu > MaxClientMtu) {
+		return fmt.Errorf("MTU must be between %d and %d, or empty", MinClientMtu, MaxClientMtu)
+	}
+
 	if client.ExposedLans != nil {
 		for _, c := range validation.SplitCidrCsv(*client.ExposedLans) {
 			if _, err := validation.ValidateCIDR(c); err != nil {
@@ -235,6 +253,10 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 		if client.KeyRotatedAt != nil {
 			keyRotatedAt = client.KeyRotatedAt.UTC().Format(time.RFC3339)
 		}
+		pskChangedAt := ""
+		if client.PskChangedAt != nil {
+			pskChangedAt = client.PskChangedAt.UTC().Format(time.RFC3339)
+		}
 		rawClients = append(rawClients, models.RawClientData{
 			ID:            json.Number(fmt.Sprintf("%d", client.ID)),
 			Name:          client.Name,
@@ -249,6 +271,12 @@ func MapClientsToRawData(clients []domain.Client, peerStatuses map[string]server
 			Disabled:      client.IsDisabled(),
 			DisabledAt:    disabledAt,
 			KeyRotatedAt:  keyRotatedAt,
+
+			// PSK state only — never the value (#44). The value lives in
+			// the DB and is emitted into configs server-side.
+			PresharedKeyEnabled: client.HasPresharedKey(),
+			PskChangedAt:        pskChangedAt,
+			Mtu:                 mtuNumber(client.Mtu),
 		})
 	}
 
@@ -280,6 +308,7 @@ func UpdateClient(oldClient *domain.Client, newClient domain.Client) error {
 	database.UpdateFieldIfChanged(&oldClient.FullTunnel, newClient.FullTunnel)
 	database.UpdateFieldIfChanged(&oldClient.Keepalive, newClient.Keepalive)
 	database.UpdatePointerFieldIfChanged(&oldClient.ExposedLans, newClient.ExposedLans)
+	database.UpdatePointerFieldIfChanged(&oldClient.Mtu, newClient.Mtu)
 
 	// save the updated object via repository
 	return repository.UpdateClient(oldClient)
@@ -288,6 +317,7 @@ func UpdateClient(oldClient *domain.Client, newClient domain.Client) error {
 func ClearClientSessionData(w http.ResponseWriter, r *http.Request) {
 	session, _ := middleware.Store.Get(r, "update-client") // err safe to ignore: gorilla returns a valid empty session on decode failure
 	delete(session.Values, "clientData")
+	delete(session.Values, "clientHasPsk")
 	delete(session.Values, "serverInterface")
 	delete(session.Values, "serverAddress")
 	delete(session.Values, "serverSupernet")
@@ -404,4 +434,12 @@ func DeleteClientsByServerID(serverID uint) error {
 // GetAllClientsCount retrieves the total count of all clients
 func GetAllClientsCount() (int64, error) {
 	return repository.FetchAllClientsCount()
+}
+
+// mtuNumber renders an optional MTU for the API; "" (omitted) when unset.
+func mtuNumber(mtu *int) json.Number {
+	if mtu == nil {
+		return ""
+	}
+	return json.Number(fmt.Sprintf("%d", *mtu))
 }

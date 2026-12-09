@@ -67,6 +67,9 @@ func TestClientValidate(t *testing.T) {
 		{"invalid dns server", func(c *domain.Client) { c.DnsServers = "not-an-ip" }},
 		{"invalid exposed lan entry", func(c *domain.Client) { c.ExposedLans = cptr("192.168.1.0/24,oops/33") }},
 		{"unknown server", func(c *domain.Client) { c.ServerID = 999 }},
+		{"mtu below 1280", func(c *domain.Client) { c.Mtu = cptr(1279) }},
+		{"mtu above 9000", func(c *domain.Client) { c.Mtu = cptr(9001) }},
+		{"mtu zero", func(c *domain.Client) { c.Mtu = cptr(0) }},
 		// #19: newline injection into the generated [Peer] block
 		{"private key newline injection", func(c *domain.Client) { c.PrivateKey = "k3y\nPostUp=evil.sh" }},
 		{"public key newline injection", func(c *domain.Client) { c.PublicKey = "k3y\nPostUp=evil.sh" }},
@@ -88,6 +91,16 @@ func TestClientValidate(t *testing.T) {
 		c.ExposedLans = cptr("192.168.1.0/24, 10.10.0.0/16")
 		if err := Validate(&c); err != nil {
 			t.Fatalf("valid client rejected: %v", err)
+		}
+	})
+
+	t.Run("mtu boundaries and unset accepted", func(t *testing.T) {
+		for _, m := range []*int{nil, cptr(1280), cptr(1420), cptr(9000)} {
+			c := validClient(srv)
+			c.Mtu = m
+			if err := Validate(&c); err != nil {
+				t.Fatalf("mtu %v rejected: %v", m, err)
+			}
 		}
 	})
 
@@ -158,6 +171,7 @@ func TestUpdateClient_OptionalFieldSemantics(t *testing.T) {
 	old.DnsServers = "8.8.8.8"
 	old.ExposedLans = cptr("192.168.1.0/24")
 	old.Keepalive = 45
+	old.Mtu = cptr(1280)
 	if err := database.DB.Create(&old).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -176,6 +190,9 @@ func TestUpdateClient_OptionalFieldSemantics(t *testing.T) {
 	}
 	if old.ExposedLans != nil {
 		t.Fatalf("nil exposedLans must clear, got %q", *old.ExposedLans)
+	}
+	if old.Mtu != nil {
+		t.Fatalf("nil mtu must clear, got %d", *old.Mtu)
 	}
 	if old.Keepalive != 0 {
 		t.Fatalf("keepalive 0 must overwrite 45, got %d", old.Keepalive)

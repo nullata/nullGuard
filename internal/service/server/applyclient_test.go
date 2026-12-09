@@ -348,66 +348,6 @@ func keysOf(m map[string]bool) []string {
 	return out
 }
 
-// peerAllowedIPsFromDump must parse the real dump shape (comma-separated
-// allowed IPs, interface row skipped) and fail closed on malformed input:
-// the caller treats the error as "restart instead of sync".
-func TestPeerAllowedIPsFromDump(t *testing.T) {
-	t.Run("real shape: comma-separated allowed ips, interface row skipped", func(t *testing.T) {
-		stubLiveDump(t, liveDump(map[string][]string{
-			"pub1": {"10.240.0.5/32"},
-			"pub2": {"10.240.0.6/32", "192.168.5.0/24"},
-		}), nil)
-		got, err := peerAllowedIPsFromDump("wg9")
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		if len(got) != 2 {
-			t.Fatalf("want 2 peers (interface row skipped): %+v", got)
-		}
-		// #24: a multi-CIDR peer must yield separate CIDRs, not one
-		// unparseable "a,b" token
-		if want := []string{"10.240.0.6/32", "192.168.5.0/24"}; strings.Join(got["pub2"], " ") != strings.Join(want, " ") {
-			t.Fatalf("allowed ips mis-split: got %q, want %q", got["pub2"], want)
-		}
-	})
-	t.Run("defensive header row is skipped", func(t *testing.T) {
-		header := "public key\tpreshared key\tendpoint\tallowed ips\tlatest handshake\ttransfer-rx\ttransfer-tx\tpersistent keepalive"
-		stubLiveDump(t, dumpIfaceRow+"\n"+header+"\n"+dumpPeerRow("pub", []string{"10.240.0.5/32"})+"\n", nil)
-		got, err := peerAllowedIPsFromDump("wg9")
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		if _, bad := got["public key"]; bad || len(got) != 1 {
-			t.Fatalf("header parsed as a peer: %+v", got)
-		}
-	})
-	t.Run("exec error propagates", func(t *testing.T) {
-		stubLiveDump(t, "", errors.New("no such device"))
-		if _, err := peerAllowedIPsFromDump("wg9"); err == nil {
-			t.Fatal("exec failure must be an error, not an empty map")
-		}
-	})
-	t.Run("malformed line errors", func(t *testing.T) {
-		stubLiveDump(t, dumpIfaceRow+"\nshort\tline\n", nil)
-		if _, err := peerAllowedIPsFromDump("wg9"); err == nil {
-			t.Fatal("malformed dump line must fail closed")
-		}
-	})
-	t.Run("(none) allowed-ips parses as empty list", func(t *testing.T) {
-		// wg prints "(none)" when a peer has no AllowedIPs. Parsing it as
-		// an unparseable CIDR would permanently differ from the desired
-		// set and bounce every apply.
-		stubLiveDump(t, liveDump(map[string][]string{"livePub": nil}), nil)
-		got, err := peerAllowedIPsFromDump("wg9")
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		if len(got) != 1 || len(got["livePub"]) != 0 {
-			t.Fatalf(`"(none)" must be an empty list: %+v`, got)
-		}
-	})
-}
-
 // #24 regression: with an exposed-LAN client already live (multi-CIDR peer
 // row, comma-separated in the dump), adding a plain in-subnet client changes
 // no routes and must sync live. Before the fix the live LAN peer parsed as

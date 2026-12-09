@@ -49,6 +49,11 @@ func GenerateClientConfig(client domain.Client) (string, error) {
 		configBuilder.WriteString(fmt.Sprintf("DNS = %s\n", client.DnsServers))
 	}
 
+	// add MTU only if set on the client
+	if client.Mtu != nil {
+		configBuilder.WriteString(fmt.Sprintf("MTU = %d\n", *client.Mtu))
+	}
+
 	configBuilder.WriteString("\n")
 
 	// [Peer] section (server)
@@ -56,6 +61,14 @@ func GenerateClientConfig(client domain.Client) (string, error) {
 	configBuilder.WriteString(fmt.Sprintf("PublicKey = %s\n", server.PublicKey))
 	configBuilder.WriteString(fmt.Sprintf("Endpoint = %s:%d\n", server.WANAddress, server.Port))
 	configBuilder.WriteString(fmt.Sprintf("AllowedIPs = %s\n", client.AllowedIps))
+
+	// per-client preshared key (opt-in, #44): the SAME value the
+	// server's [Peer] block carries — a client config without it cannot
+	// handshake once the PSK is enabled (and vice versa). Emitted only
+	// when set; wg treats its absence as "no PSK".
+	if client.HasPresharedKey() {
+		configBuilder.WriteString(fmt.Sprintf("PresharedKey = %s\n", *client.PresharedKey))
+	}
 
 	if client.Keepalive > 0 {
 		configBuilder.WriteString(fmt.Sprintf("PersistentKeepalive = %d\n", client.Keepalive))

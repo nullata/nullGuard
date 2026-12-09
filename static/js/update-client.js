@@ -46,6 +46,7 @@ $(document).ready(function () {
   const initDns = $("#dnsServers").val();
   const initFt = $("#fullTunnel").val();
   const initKl = $("#keepalive").val();
+  const initMtu = $("#mtu").val();
   const initExposedLans = $("#exposedLans").val();
 
   $("#update-client-form").on("submit", function (event) {
@@ -59,6 +60,7 @@ $(document).ready(function () {
       normalize(initDns) !== normalize($("#dnsServers").val()) ||
       normalize(initFt) !== normalize($("#fullTunnel").val()) ||
       normalize(initKl) !== normalize($("#keepalive").val()) ||
+      normalize(initMtu) !== normalize($("#mtu").val()) ||
       normalize(initExposedLans) !== normalize($("#exposedLans").val());
 
     if (!formChanged) {
@@ -86,6 +88,8 @@ $(document).ready(function () {
     formData["clientId"] = $("#clientId").attr("data-client-id");
     formData["serverId"] = $("#server").attr("data-server-id");
     formData["dnsServers"] = $("#dnsServers").val();
+    // blank MTU = not set (omitted from the request and the config)
+    if (!String(formData["mtu"] || "").trim()) delete formData["mtu"];
 
     $.ajax({
       url: "/api/v1/update-client",
