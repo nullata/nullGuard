@@ -396,6 +396,21 @@ func TestLiveInterfaceFromDump_FailClosed(t *testing.T) {
 	}
 }
 
+// wireguard-tools prints no header row, but a defensive one must be
+// skipped, never parsed as a peer named "public key".
+func TestLiveInterfaceFromDump_HeaderRowSkipped(t *testing.T) {
+	header := "public key\tpreshared key\tendpoint\tallowed ips\tlatest handshake\ttransfer-rx\ttransfer-tx\tpersistent keepalive"
+	dump := liveDumpWithIface("aAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 51820,
+		header, dumpRow("pub1", "10.240.0.5/32", "(none)", "off"))
+	live, err := liveInterfaceFromDumpStub(t, dump)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, bad := live.peers["public key"]; bad || len(live.peers) != 1 {
+		t.Fatalf("header parsed as a peer: %v", live.peers)
+	}
+}
+
 func TestDiffLive_DetailHasNoKeyMaterial(t *testing.T) {
 	srv := testServer("wg9")
 	clients := []domain.Client{{Name: "phone", PublicKey: "phonePub", AddressCidr: "10.240.0.5/32", AllowedIps: "10.240.0.5/32"}}
