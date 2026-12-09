@@ -80,6 +80,8 @@ $(document).ready(function () {
     formData["serverId"] = $("#serverSelect").val();
     // add dns servers
     formData["dnsServers"] = $("#dnsServers").val();
+    // blank MTU = not set (omitted from the request and the config)
+    if (!String(formData["mtu"] || "").trim()) delete formData["mtu"];
 
     $.ajax({
       url: "/api/v1/create-client",

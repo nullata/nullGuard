@@ -2,6 +2,21 @@
 
 All notable changes to nullGuard are documented here.
 
+## [1.6.6] - 2026-12-10
+
+Headline: clients can get an optional preshared key and an optional MTU.
+
+### Added
+- **Per-client preshared keys (PSK)** ([#44](../../issues/44)): each client card gains a lock button with a three-way choice — **enable**, **regenerate**, or **disable**. A PSK is a 32-byte secret generated server-side (never user-supplied) mixed into every handshake (Noise IKpsk2), so a peer without it never completes a handshake and its port looks closed to a scanner. The same value lands in the server's `[Peer]` block and in that client's own `.conf`/QR code, which nullGuard renders as before — no other file format changes. It is **opt-in per client**: servers and clients that never touch the button behave exactly as they did.
+  - The API endpoint is `POST /api/v1/client-psk` with `{clientId, serverId, action}`, where `action` is `"generate"` or `"off"`. Like key rotation (#39) and enable/disable (1.6.1), the change applies **live even with auto-apply off**, via `wg syncconf`, without disturbing other clients' tunnels; on a stopped server the on-disk `<iface>.conf` is rewritten so a later `wg-quick up` cannot come up without the key.
+  - **The device needs its new config.** Enable or regenerate means the device's existing config no longer handshakes — it keeps retrying silently, and existing sessions keep passing traffic for roughly 2–3 minutes (until the next rekey) before dropping. Disable breaks the device just as much, in the other direction. The UI shows a **Redistribute config** badge for 24 hours after any PSK change, and offers the new QR code straight after a generate.
+  - `wg syncconf` cannot *remove* a PSK (an omitted line means "keep the old value"), so clearing a key runs an explicit `wg set <iface> peer <pub> preshared-key /dev/null`. The PSK value never appears on the command line — only the public key does — and never in the logs, the drift summary, or any API response: the client list carries a boolean (`presharedKeyEnabled`) and a timestamp (`pskChangedAt`), never the key. Clearing a key on a client that never had one is a no-op: nothing is written and no "redistribute config" warning appears.
+  - The client edit page shows whether a PSK is set, with an info tooltip explaining that every PSK change needs the new config on the device.
+  - Tool output is scrubbed before it reaches the logs or an API error. `wg` echoes back the config token it choked on, quoting it as `` `value' ``, so a malformed key in a tampered database row could otherwise land in a log line. Redaction is value-agnostic (it covers anything a future message shape might echo), and it keeps multi-line output from being blanked, so the failure reason stays readable.
+  - Schema: two new nullable columns, `client.preshared_key` and `client.psk_changed_at`, added automatically at startup (AutoMigrate). Additive only.
+- **Optional per-client MTU** ([#44](../../issues/44)): a new MTU field on the client create/edit pages (and `mtu` on `create-client`/`update-client`, 1280–9000). Leave it empty and nothing changes: no `MTU =` line goes into the config, same as an empty DNS field. Set it (e.g. 1412 for PPPoE, 1280 for mobile data or nested VPNs) and the client's `.conf`/QR carries `MTU = <value>` in `[Interface]`, so it survives re-downloads instead of being a hand edit. Like `dnsServers`, an `update-client` call that omits `mtu` clears it. Schema: one new nullable column, `client.mtu` (AutoMigrate).
+- **Downgrade note:** nullGuard 1.6.5 and older do not know how to clear a live PSK. If you disable a PSK on 1.6.6 and later roll back, the running interface keeps the stale key until the next server restart. Restart the server (or redeploy it) before downgrading if you have cleared any PSKs.
+
 ## [1.6.5] - 2026-12-09
 
 Headline: when a server's config on disk or the running interface drifts away from the database, the server page says so.

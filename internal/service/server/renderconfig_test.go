@@ -131,3 +131,94 @@ func TestRenderServerConfig_WgOnlyInterfaceSectionIsServerOnly(t *testing.T) {
 		t.Fatalf("expected injected text confined after [Peer]:\n%s", wgOnly)
 	}
 }
+
+// ---- Per-client preshared key (#44) ----
+
+// The PSK line must appear in BOTH renders (full wg-quick conf AND the
+// wg-only syncconf payload): the on-disk conf and the live payload are
+// built from the same [Peer] block, and a syncconf payload missing the
+// line would leave the OLD key live (syncconf only sends present
+// attributes). Table-driven: present, absent, and the position relative
+// to the other peer keys.
+func TestRenderServerConfig_PresharedKey(t *testing.T) {
+	psk := "QaJdMO9zGA+mS+sKABCwrJXM+IJC+NariMtpmuXQ3pY="
+
+	tests := []struct {
+		name    string
+		psk     *string
+		wantKey bool // expect a PresharedKey line
+	}{
+		{"psk set emits the line", &psk, true},
+		{"psk nil omits the line", nil, false},
+		{"psk empty string omits the line", owned(""), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutil.NewTestDB(t)
+			srv := testServer("wg9")
+			clients := []domain.Client{
+				{Name: "phone", PublicKey: "phonePub", AddressCidr: "10.240.0.5/32",
+					AllowedIps: "10.240.0.5/32", PresharedKey: tt.psk, Keepalive: 25},
+			}
+
+			full, wgOnly := renderServerConfig(srv, clients)
+
+			for label, conf := range map[string]string{"full": full, "wgOnly": wgOnly} {
+				has := strings.Contains(conf, "PresharedKey = ")
+				if has != tt.wantKey {
+					t.Fatalf("%s: PresharedKey presence = %v, want %v:\n%s", label, has, tt.wantKey, conf)
+				}
+				if tt.wantKey && !strings.Contains(conf, "PresharedKey = "+psk) {
+					t.Fatalf("%s: PresharedKey value wrong:\n%s", label, conf)
+				}
+			}
+
+			// the PSK line must sit INSIDE the peer block, between the
+			// PublicKey and PersistentKeepalive lines (wg's parser is
+			// order-tolerant, but keeping the render deterministic makes
+			// the drift check's byte-compare stable)
+			if tt.wantKey {
+				kp := strings.Index(full, "PresharedKey = ")
+				pub := strings.Index(full, "PublicKey = phonePub")
+				ka := strings.Index(full, "PersistentKeepalive = 25")
+				if !(pub < kp && kp < ka) {
+					t.Fatalf("PresharedKey not between PublicKey and PersistentKeepalive:\n%s", full)
+				}
+			}
+		})
+	}
+}
+
+// A peer with a PSK and one without must render independently: the PSK
+// line is per-peer, never server-wide.
+func TestRenderServerConfig_PresharedKeyIsPerPeer(t *testing.T) {
+	testutil.NewTestDB(t)
+	psk := "9kw2J1GeP6Tf9GVh7WPE+FOt7pgIBMzrmh0V2LMfZxY="
+	srv := testServer("wg9")
+	clients := []domain.Client{
+		{Name: "withpsk", PublicKey: "pskPub", AddressCidr: "10.240.0.5/32",
+			AllowedIps: "10.240.0.5/32", PresharedKey: &psk},
+		{Name: "withoutpsk", PublicKey: "nopskPub", AddressCidr: "10.240.0.6/32",
+			AllowedIps: "10.240.0.6/32"},
+	}
+
+	full, _ := renderServerConfig(srv, clients)
+
+	// exactly one PresharedKey line in the whole file
+	if n := strings.Count(full, "PresharedKey = "); n != 1 {
+		t.Fatalf("PresharedKey lines = %d, want 1:\n%s", n, full)
+	}
+	// and it belongs to the right peer block
+	idx := strings.Index(full, "PresharedKey = ")
+	blockStart := strings.LastIndex(full[:idx], "[Peer]")
+	blockEnd := strings.Index(full[idx:], "[Peer]")
+	if blockEnd < 0 {
+		blockEnd = len(full)
+	} else {
+		blockEnd += idx
+	}
+	peerBlock := full[blockStart:blockEnd]
+	if !strings.Contains(peerBlock, "pskPub") {
+		t.Fatalf("PSK rendered under the wrong peer:\n%s", peerBlock)
+	}
+}

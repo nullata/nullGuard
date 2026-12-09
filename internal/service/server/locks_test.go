@@ -32,6 +32,8 @@ type fakeExec struct {
 	ipDeleteErr  error
 	syncErr      error
 	syncStdin    map[string]string // iface -> stdin of the last syncconf call
+	setCalls     []string          // recorded `wg set` argv strings (PSK clear pass)
+	setErr       error             // when set, every `wg set` fails with it
 }
 
 func newFakeExec() *fakeExec {
@@ -40,9 +42,35 @@ func newFakeExec() *fakeExec {
 		maxAct:    map[string]int{},
 		blockOn:   map[string]chan struct{}{},
 		syncStdin: map[string]string{},
+		setCalls:  []string{},
 	}
 	f.activeIfaces.Store("")
 	return f
+}
+
+// wgSet records a `wg set` invocation (the PSK clear pass) and fails when
+// setErr is set. The argv string is recorded verbatim — PSK values must
+// NEVER appear in it (only public keys and /dev/null), and a test asserting
+// that is the point of recording the raw argv.
+func (f *fakeExec) wgSet(args ...string) (string, error) {
+	f.mu.Lock()
+	f.seq = append(f.seq, "set "+strings.Join(args, " "))
+	f.setCalls = append(f.setCalls, strings.Join(args, " "))
+	err := f.setErr
+	f.mu.Unlock()
+	if err != nil {
+		return "fake set failure", err
+	}
+	return "", nil
+}
+
+// setCallsOf returns the recorded `wg set` argv strings.
+func (f *fakeExec) setCallsOf() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.setCalls))
+	copy(out, f.setCalls)
+	return out
 }
 
 // install swaps the package exec seams for the fake and restores them on
@@ -50,14 +78,15 @@ func newFakeExec() *fakeExec {
 func (f *fakeExec) install(t *testing.T) {
 	t.Helper()
 
-	realWgQuick, realIPDelete, realShow, realSync := execWgQuick, execIPLinkDelete, execWgShowInterfaces, execWgSyncConf
+	realWgQuick, realIPDelete, realShow, realSync, realSet := execWgQuick, execIPLinkDelete, execWgShowInterfaces, execWgSyncConf, execWgSet
 	execWgQuick = f.wgQuick
 	execIPLinkDelete = f.ipLinkDelete
 	execWgShowInterfaces = f.wgShowInterfaces
 	execWgSyncConf = f.wgSyncConf
+	execWgSet = f.wgSet
 
 	t.Cleanup(func() {
-		execWgQuick, execIPLinkDelete, execWgShowInterfaces, execWgSyncConf = realWgQuick, realIPDelete, realShow, realSync
+		execWgQuick, execIPLinkDelete, execWgShowInterfaces, execWgSyncConf, execWgSet = realWgQuick, realIPDelete, realShow, realSync, realSet
 	})
 }
 

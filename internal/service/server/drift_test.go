@@ -334,10 +334,13 @@ func TestCanonicalAllowedIPs_HostBitsMasked(t *testing.T) {
 }
 
 func TestLiveInterfaceFromDump_Parsing(t *testing.T) {
+	// a real 44-char base64 PSK (32 decoded bytes) — "pskVALUE" is not
+	// one and would parse as pskUnknown under the three-state parser
+	const validPsk = "87Gb2pwg8a0q2eLc2XVd0mBQjL7z8s9bR6r7Yq1Z4Xg="
 	out := liveDumpWithIface("aAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 51820,
 		dumpRow("pub1", "10.240.0.2/32,10.10.0.0/16", "(none)", "25"),
 		dumpRow("pub2", "(none)", "(none)", "off"),
-		dumpRow("pub3", "10.240.0.3/32", "pskVALUE", "off"))
+		dumpRow("pub3", "10.240.0.3/32", validPsk, "off"))
 	orig := execWgShowDump
 	execWgShowDump = func(string) (string, error) { return out, nil }
 	t.Cleanup(func() { execWgShowDump = orig })
@@ -360,8 +363,8 @@ func TestLiveInterfaceFromDump_Parsing(t *testing.T) {
 	if len(live.peers["pub2"].allowedIPs) != 0 {
 		t.Fatalf("pub2 (none) must be empty, got %v", live.peers["pub2"].allowedIPs)
 	}
-	if live.peers["pub3"].pskSet != true || live.peers["pub1"].pskSet != false {
-		t.Fatal("psk flags wrong")
+	if live.peers["pub3"].pskState != pskKnown || live.peers["pub1"].pskState != pskUnset {
+		t.Fatal("psk states wrong")
 	}
 	if live.peers["pub1"].keepalive != "25" || live.peers["pub2"].keepalive != "off" {
 		t.Fatal("keepalive fields wrong")
@@ -393,6 +396,21 @@ func TestLiveInterfaceFromDump_FailClosed(t *testing.T) {
 	}
 }
 
+// wireguard-tools prints no header row, but a defensive one must be
+// skipped, never parsed as a peer named "public key".
+func TestLiveInterfaceFromDump_HeaderRowSkipped(t *testing.T) {
+	header := "public key\tpreshared key\tendpoint\tallowed ips\tlatest handshake\ttransfer-rx\ttransfer-tx\tpersistent keepalive"
+	dump := liveDumpWithIface("aAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 51820,
+		header, dumpRow("pub1", "10.240.0.5/32", "(none)", "off"))
+	live, err := liveInterfaceFromDumpStub(t, dump)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, bad := live.peers["public key"]; bad || len(live.peers) != 1 {
+		t.Fatalf("header parsed as a peer: %v", live.peers)
+	}
+}
+
 func TestDiffLive_DetailHasNoKeyMaterial(t *testing.T) {
 	srv := testServer("wg9")
 	clients := []domain.Client{{Name: "phone", PublicKey: "phonePub", AddressCidr: "10.240.0.5/32", AllowedIps: "10.240.0.5/32"}}
@@ -417,4 +435,111 @@ func liveInterfaceFromDumpStub(t *testing.T, dump string) (*liveInterface, error
 	execWgShowDump = func(string) (string, error) { return dump, nil }
 	t.Cleanup(func() { execWgShowDump = orig })
 	return liveInterfaceFromDump("wg9")
+}
+
+// ---- PSK drift (#44) ----
+
+// The PSK comparisons the classification table cannot express: a case
+// needs a client ROW carrying a PSK (the table's phone() has none), so
+// these get their own test. Both directions matter — a matching PSK must
+// read clean (a false drift alarm would erode trust in the whole panel),
+// and a stale/unexpected PSK must read drifted with no key material.
+func TestCheckServerDrift_PresharedKey(t *testing.T) {
+	const dbPsk = "QaJdMO9zGA+mS+sKABCwrJXM+IJC+NariMtpmuXQ3pY="
+	const otherPsk = "9kw2J1GeP6Tf9GVh7WPE+FOt7pgIBMzrmh0V2LMfZxY="
+
+	phoneWithPsk := func(psk *string) domain.Client {
+		return domain.Client{Name: "phone", PublicKey: "phonePub", PrivateKey: "cp",
+			AddressCidr: "10.240.0.5/32", AllowedIps: "10.240.0.5/32",
+			Keepalive: 25, PresharedKey: psk}
+	}
+
+	tests := []struct {
+		name     string
+		clientPS *string // the DB row's PSK (nil = no PSK stored)
+		livePsk  string  // the dump's PSK field for phonePub
+		want     DriftState
+		wantIn   string
+		notIn    string
+	}{
+		{
+			name:     "DB PSK matches the live one -> ok",
+			clientPS: owned(dbPsk),
+			livePsk:  dbPsk,
+			want:     DriftOK,
+		},
+		{
+			name:     "DB has no PSK, live has one -> drifted (unexpected key)",
+			clientPS: nil,
+			livePsk:  dbPsk,
+			want:     DriftDrifted,
+			wantIn:   "preshared key is set on phone",
+			notIn:    "QaJd",
+		},
+		{
+			name:     "DB PSK differs from the live one -> drifted (regenerated, not applied)",
+			clientPS: owned(otherPsk),
+			livePsk:  dbPsk,
+			want:     DriftDrifted,
+			wantIn:   "phone",
+			notIn:    "QaJd",
+		},
+		{
+			name:     "DB has a PSK, live has none -> drifted (stale key removed by hand)",
+			clientPS: owned(dbPsk),
+			livePsk:  "(none)",
+			want:     DriftDrifted,
+			wantIn:   "phone",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := driftEnv(t, []domain.Client{phoneWithPsk(tc.clientPS)})
+			f.setActive("wg9")
+			stubDriftDump(t, liveDumpWithIface(dbPrivKey, 51820,
+				dumpRow("phonePub", "10.240.0.5/32", tc.livePsk, "25")), nil)
+
+			got := CheckServerDrift(*srv)
+			if got.State != tc.want {
+				t.Fatalf("state=%s detail=%q, want %s", got.State, got.Detail, tc.want)
+			}
+			if tc.wantIn != "" && !strings.Contains(got.Detail, tc.wantIn) {
+				t.Fatalf("detail %q missing %q", got.Detail, tc.wantIn)
+			}
+			if tc.notIn != "" && strings.Contains(got.Detail, tc.notIn) {
+				t.Fatalf("detail %q leaks %q", got.Detail, tc.notIn)
+			}
+		})
+	}
+}
+
+// An UNREADABLE live PSK field (not 32 bytes when base64-decoded —
+// should never happen with upstream wg, but a hand-built or patched tool
+// could produce it) must be reported as unknown-state, never silently
+// treated as "no key" or "wrong key". The value is never logged.
+func TestCheckServerDrift_UnreadablePskIsUnknownState(t *testing.T) {
+	got, state := parsePskField("not-a-valid-psk")
+	if state != pskUnknown {
+		t.Fatalf("state=%d, want pskUnknown", state)
+	}
+	if got != "" {
+		t.Fatalf("unknown PSK must not be retained: %q", got)
+	}
+
+	// and the drift path stays clean on an unreadable field rather than
+	// raising a bogus finding (fail-closed happens at the interface level,
+	// not by inventing PSK drift)
+	f, srv := driftEnv(t, []domain.Client{{
+		Name: "phone", PublicKey: "phonePub", PrivateKey: "cp",
+		AddressCidr: "10.240.0.5/32", AllowedIps: "10.240.0.5/32", Keepalive: 25,
+	}})
+	f.setActive("wg9")
+	stubDriftDump(t, liveDumpWithIface(dbPrivKey, 51820,
+		dumpRow("phonePub", "10.240.0.5/32", "Z2FyYmFnZQ==", "25")), nil)
+
+	out := CheckServerDrift(*srv)
+	if strings.Contains(out.Detail, "Z2Fy") {
+		t.Fatalf("detail leaks the unreadable PSK field: %q", out.Detail)
+	}
 }

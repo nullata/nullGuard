@@ -6,6 +6,8 @@ package utils
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"log"
@@ -14,6 +16,10 @@ import (
 	"path/filepath"
 	"unicode"
 )
+
+// cr is the crypto/rand seam: tests replace it to exercise the
+// failure path of GeneratePresharedKey.
+var cr = rand.Reader
 
 // writes the given content to a file, overwriting any existing content.
 // Atomic: the content goes to a temp file in the SAME directory, is
@@ -127,4 +133,19 @@ func GenerateWgKeys(keyType string) (string, string, error) {
 
 	log.Printf("%s keys generated successfully", capitalizeFirstLetterUnicode(keyType))
 	return string(privateKey), publicKey.String(), nil
+}
+
+// GeneratePresharedKey returns a WireGuard preshared key: 32 bytes of
+// crypto/rand, base64-encoded (byte-identical to `wg genpsk` output, which
+// the wg CLI also produces as base64(32 random bytes)). Unlike a keypair,
+// any 32 bytes are valid — no clamping (that is genkey's job) — so this is
+// a pure-Go operation with no shell-out. Any error from rand.Read is
+// fatal for the operation: a half-entropy PSK must never be stored.
+func GeneratePresharedKey() (string, error) {
+	var key [32]byte
+	if _, err := cr.Read(key[:]); err != nil {
+		log.Printf("Error generating preshared key: %v", err)
+		return "", fmt.Errorf("failed to generate preshared key: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(key[:]), nil
 }

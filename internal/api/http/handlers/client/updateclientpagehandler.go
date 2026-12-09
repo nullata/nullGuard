@@ -59,7 +59,11 @@ func SetClientSessionHandler(w http.ResponseWriter, r *http.Request) {
 
 	// save the client id to the session
 	session, _ := middleware.Store.Get(r, "update-client") // err safe to ignore: gorilla returns a valid empty session on decode failure
-	session.Values["clientData"] = &validClient            // store a pointer to the validClient object in the session for later retrieval
+	// the cookie store is signed, not encrypted: keep the PSK value out of
+	// it and carry only whether one is set (the edit form shows that)
+	session.Values["clientHasPsk"] = validClient.HasPresharedKey()
+	validClient.PresharedKey = nil
+	session.Values["clientData"] = &validClient // store a pointer to the validClient object in the session for later retrieval
 	session.Values["serverInterface"] = server.InterfaceName
 	session.Values["serverAddress"] = server.Address
 	session.Values["serverSupernet"] = server.SupernetCidr
@@ -118,6 +122,7 @@ func UpdateClientPageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hasPsk, _ := session.Values["clientHasPsk"].(bool)
 	bridgeRaw, _ := session.Values["serverBridgeNetworks"].(string)
 	bridges := buildCidrCheckboxes(bridgeRaw, clientData.AllowedIps)
 
@@ -133,6 +138,7 @@ func UpdateClientPageHandler(w http.ResponseWriter, r *http.Request) {
 	data := map[string]interface{}{
 		"Title":           "nullguard - Update Client",
 		"ClientData":      clientData,
+		"ClientHasPsk":    hasPsk,
 		"ServerInterface": serverInterface,
 		"ServerAddress":   serverAddress,
 		"ServerSupernet":  serverSupernet,

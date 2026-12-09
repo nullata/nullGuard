@@ -138,7 +138,9 @@ func SetClientDisabledAt(clientID uint, serverID uint, disabledAt *time.Time) er
 // full-row Save of a copy loaded before a concurrent toggle must never
 // overwrite it (the #16 revoked-token class of bug).
 func UpdateClient(client *domain.Client) error {
-	result := database.DB.Omit("DisabledAt").Save(client)
+	// PSK columns are owned by SetClientPresharedKey: never write them
+	// back from a row read earlier in the request.
+	result := database.DB.Omit("DisabledAt", "PresharedKey", "PskChangedAt").Save(client)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -165,4 +167,58 @@ func RotateClientKeys(clientID uint, serverID uint, publicKey, privateKey string
 		return gorm.ErrRecordNotFound // client not found or doesn't belong to server
 	}
 	return nil
+}
+
+// SetClientPresharedKey writes (or clears, nil psk) the PSK column and
+// stamps psk_changed_at as one column-scoped UPDATE — never a whole-row
+// Save, so concurrent edits of other fields survive. Returns
+// gorm.ErrRecordNotFound when the client does not exist or does not
+// belong to the server. The PSK value never goes anywhere near a log
+// line: only the column name is quoted in errors.
+//
+// It reports whether anything CHANGED, so the caller can tell "this
+// client's PSK is off now" from "it was already off and nothing was
+// written". That matters for the clear path: stamping psk_changed_at
+// when there was no PSK to clear makes the UI cry "redistribute config"
+// and the device to re-import for a change that never happened.
+//
+// The already-off test is part of the UPDATE (`preshared_key IS NOT
+// NULL`), not a separate read: a check-then-write would race a
+// concurrent generate and could stamp (or clear) on the strength of a
+// value that had already moved on. When the UPDATE matches nothing we
+// cannot tell "not found" from "already off" by RowsAffected alone —
+// and a no-op update reports 0 affected rows even on a row that exists
+// — so an existence check separates the two.
+func SetClientPresharedKey(clientID uint, serverID uint, psk *string, changedAt time.Time) (bool, error) {
+	q := database.DB.Model(&domain.Client{}).
+		Where("id = ? AND server_id = ?", clientID, serverID)
+	if psk == nil {
+		// clearing: only touch a row that actually holds a key
+		q = q.Where("preshared_key IS NOT NULL")
+	}
+	res := q.Updates(map[string]interface{}{
+		"preshared_key":  psk,
+		"psk_changed_at": changedAt,
+	})
+	if res.Error != nil {
+		log.Printf("Error setting client preshared key: %v", res.Error)
+		return false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
+
+	// nothing matched: either the client is unknown to this server, or
+	// it already had no PSK. Ask the row directly.
+	var count int64
+	if err := database.DB.Model(&domain.Client{}).
+		Where("id = ? AND server_id = ?", clientID, serverID).
+		Count(&count).Error; err != nil {
+		log.Printf("Error checking client for preshared key update: %v", err)
+		return false, err
+	}
+	if count == 0 {
+		return false, gorm.ErrRecordNotFound
+	}
+	return false, nil // already in the desired state
 }

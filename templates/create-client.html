@@ -83,6 +83,11 @@
             <label class="form-check-label" for="useServerDns">Use Server DNS</label>
         </div>
         <div class="form-group">
+            <label for="mtu">MTU{{template "tooltip" "Optional. Tunnel MTU written to this client's config. Leave empty to use WireGuard's default (1420). Try 1412 on PPPoE or 1280 on mobile data / nested VPNs if connections stall. 1280-9000."}}</label>
+            <input type="number" class="form-control" id="mtu" name="mtu" min="1280" max="9000" value=""
+                placeholder="default (1420)">
+        </div>
+        <div class="form-group">
             <label for="keepalive">Keepalive{{template "tooltip" "Persistent keepalive interval in seconds (0-600). Sends periodic packets to keep the connection alive behind NAT/firewalls."}}</label>
             <input type="number" class="form-control" id="keepalive" name="keepalive" value="" required>
         </div>

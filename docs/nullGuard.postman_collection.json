@@ -51,7 +51,7 @@
         "header": [],
         "body": {
           "mode": "raw",
-          "raw": "{\r\n  \"serverId\": 5,\r\n  \"name\": \"my-laptop\",\r\n  \"address\": \"10.0.0.2/32\",\r\n  \"allowedIps\": \"10.0.0.0/24\",\r\n  \"dnsServers\": \"8.8.8.8, 1.1.1.1\",\r\n  \"fullTunnel\": false,\r\n  \"keepalive\": 25,\r\n  \"exposedLans\": \"\"\r\n}",
+          "raw": "{\r\n  \"serverId\": 5,\r\n  \"name\": \"my-laptop\",\r\n  \"address\": \"10.0.0.2/32\",\r\n  \"allowedIps\": \"10.0.0.0/24\",\r\n  \"dnsServers\": \"8.8.8.8, 1.1.1.1\",\r\n  \"fullTunnel\": false,\r\n  \"keepalive\": 25,\r\n  \"mtu\": 1420,\r\n  \"exposedLans\": \"\"\r\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -531,7 +531,7 @@
         "header": [],
         "body": {
           "mode": "raw",
-          "raw": "{\r\n  \"id\": 1,\r\n  \"serverId\": 5,\r\n  \"name\": \"my-laptop\",\r\n  \"address\": \"10.0.0.2/32\",\r\n  \"allowedIps\": \"10.0.0.0/24\",\r\n  \"dnsServers\": \"8.8.8.8, 1.1.1.1\",\r\n  \"fullTunnel\": false,\r\n  \"keepalive\": 25,\r\n  \"exposedLans\": \"\",\r\n  \"publicKey\": \"client-public-key\",\r\n  \"privateKey\": \"client-private-key\"\r\n}",
+          "raw": "{\r\n  \"id\": 1,\r\n  \"serverId\": 5,\r\n  \"name\": \"my-laptop\",\r\n  \"address\": \"10.0.0.2/32\",\r\n  \"allowedIps\": \"10.0.0.0/24\",\r\n  \"dnsServers\": \"8.8.8.8, 1.1.1.1\",\r\n  \"fullTunnel\": false,\r\n  \"keepalive\": 25,\r\n  \"mtu\": 1420,\r\n  \"exposedLans\": \"\",\r\n  \"publicKey\": \"client-public-key\",\r\n  \"privateKey\": \"client-private-key\"\r\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -630,6 +630,86 @@
           ]
         },
         "description": "Rotate a client's keypair in place: same client ID, IP and settings. The old public key leaves the server config and the running interface immediately (even with auto-apply off); other clients' tunnels are not disturbed. The device needs the new config/QR. A disabled client stays disabled."
+      },
+      "response": []
+    },
+    {
+      "name": "set-client-psk-generate",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "YOUR-API-KEY-HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\r\n  \"clientId\": 1,\r\n  \"serverId\": 1,\r\n  \"action\": \"generate\"\r\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:8080/api/v1/set-client-psk-generate",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "v1",
+            "set-client-psk-generate"
+          ]
+        },
+        "description": "Enable or regenerate a client's preshared key (32 bytes, generated server-side). The new value goes into the server's [Peer] block and the client's own config/QR. Applies live even with auto-apply off, without disturbing other clients. The device must re-import its config: the old one stops handshaking. Repeating this with a key already set is the regenerate action."
+      },
+      "response": []
+    },
+    {
+      "name": "set-client-psk-off",
+      "request": {
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "YOUR-API-KEY-HERE",
+              "type": "string"
+            }
+          ]
+        },
+        "method": "POST",
+        "header": [],
+        "body": {
+          "mode": "raw",
+          "raw": "{\r\n  \"clientId\": 1,\r\n  \"serverId\": 1,\r\n  \"action\": \"off\"\r\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "localhost:8080/api/v1/set-client-psk-off",
+          "host": [
+            "localhost"
+          ],
+          "port": "8080",
+          "path": [
+            "api",
+            "v1",
+            "set-client-psk-off"
+          ]
+        },
+        "description": "Clear a client's preshared key. The device must re-import its config (without a PSK) or it cannot connect. Clearing a client that never had a PSK is a no-op and answers \"already off; nothing changed\" without stamping pskChangedAt. The response never contains the key: the client list carries presharedKeyEnabled (boolean) and pskChangedAt only."
       },
       "response": []
     },

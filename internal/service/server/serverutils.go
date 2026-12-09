@@ -6,13 +6,17 @@ package server
 
 import (
 	"bytes"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -94,13 +98,31 @@ var (
 	}
 
 	// execWgShowDump runs `wg show <iface> dump` and returns the raw
-	// tab-separated peer table.
+	// tab-separated peer table. dump always prints the real key values
+	// (WG_HIDE_KEYS only masks the pretty-printing show output —
+	// wireguard-tools show.c: dump_print uses key(), masked_key() is
+	// pretty_print-only), so this output contains secrets: it must never
+	// be logged verbatim. The explicit env below defends against a
+	// patched/vendored `wg` that might honor WG_HIDE_KEYS on dump anyway.
 	execWgShowDump = func(interfaceName string) (stdout string, err error) {
 		cmd := exec.Command("wg", "show", interfaceName, "dump")
+		cmd.Env = append(os.Environ(), "WG_HIDE_KEYS=never")
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		err = cmd.Run()
 		return out.String(), err
+	}
+
+	// execWgSet runs `wg set <args...>` and returns captured stderr.
+	// Used for the PSK clear pass (`peer <pub> preshared-key /dev/null`);
+	// a PSK value must never go on argv (it would show in ps), which is
+	// why removal is expressed as an empty-file argument per wg(8).
+	execWgSet = func(args ...string) (stderr string, err error) {
+		cmd := exec.Command("wg", append([]string{"set"}, args...)...)
+		var errBuf bytes.Buffer
+		cmd.Stderr = &errBuf
+		err = cmd.Run()
+		return errBuf.String(), err
 	}
 
 	// execWgSyncConf runs `wg syncconf <iface> /dev/stdin` with conf piped
@@ -321,6 +343,13 @@ ListenPort = %d
 	for _, client := range clients {
 		peer := fmt.Sprintf("\n[Peer]\n# %s\nPublicKey = %s\nAllowedIPs = %s\n",
 			client.Name, client.PublicKey, peerAllowedIPs(client))
+		// per-client preshared key: same value in the server [Peer]
+		// block and the client's own conf (wg matches handshakes on it).
+		// Emitted in BOTH the full and wg-only renders so the on-disk
+		// conf and the syncconf payload agree.
+		if client.HasPresharedKey() {
+			peer += fmt.Sprintf("PresharedKey = %s\n", *client.PresharedKey)
+		}
 		if client.Keepalive > 0 {
 			peer += fmt.Sprintf("PersistentKeepalive = %d\n", client.Keepalive)
 		}
@@ -609,46 +638,6 @@ func AutoStartServers() {
 	}
 }
 
-// peerAllowedIPsFromDump returns the AllowedIPs currently configured on each
-// live peer of the interface, from `wg show <iface> dump`. The dump is one
-// interface row (4 tab-separated fields: private key, public key, listen
-// port, fwmark) followed by one 8-field row per peer. Field 3 of a peer row
-// is its AllowedIPs list, COMMA-separated with no spaces
-// ("10.0.0.2/32,192.168.5.0/24"), or "(none)" when the peer has none.
-// wireguard-tools prints no header rows; the "public key" skip below is
-// purely defensive and costs nothing.
-//
-// It fails closed: any row that is neither the interface row nor a full
-// peer row makes the whole read an error, because the caller uses the
-// result to decide whether a live syncconf could strand kernel routes — an
-// incomplete picture must fall back to the full restart.
-func peerAllowedIPsFromDump(interfaceName string) (map[string][]string, error) {
-	out, err := execWgShowDump(interfaceName)
-	if err != nil {
-		return nil, fmt.Errorf("wg show %s dump: %w", interfaceName, err)
-	}
-
-	peers := make(map[string][]string)
-	for i, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		switch {
-		case len(fields) == 4:
-			// interface row (priv, pub, port, fwmark): expected, skip
-		case len(fields) >= 8 && fields[0] == "public key":
-			// defensive: not emitted by wireguard-tools, but a header row
-			// must never be parsed as a peer
-		case len(fields) >= 8:
-			peers[fields[0]] = splitAllowedIPs(fields[3])
-		default:
-			return nil, fmt.Errorf("wg show %s dump: unexpected line %d (%q)", interfaceName, i, line)
-		}
-	}
-	return peers, nil
-}
-
 // splitAllowedIPs splits a dump allowed-ips field into bare CIDRs. wg
 // separates entries with commas; whitespace is tolerated too. A peer with no
 // AllowedIPs prints "(none)", which is an empty list, not an unparseable
@@ -662,6 +651,222 @@ func splitAllowedIPs(field string) []string {
 		return nil
 	}
 	return ips
+}
+
+// pskState is the three-state outcome of parsing a `wg show dump` peer
+// row's preshared-key field (field 2). Upstream wireguard-tools' dump
+// output always prints the real base64 key or "(none)" — the WG_HIDE_KEYS
+// env var only masks the PRETTY-PRINTING show output, never `dump`
+// (show.c: dump_print uses key(); only pretty_print calls masked_key(),
+// which reads WG_HIDE_KEYS). The unknown state exists for a patched or
+// vendored `wg` that prints something else (e.g. "(hidden)"). Drift
+// reports it as "unreadable" rather than guessing; the apply path clears
+// it when the DB wants no PSK (clearing is idempotent, so that is safe).
+type pskState int
+
+const (
+	// pskUnset: the peer has no preshared key — field 2 is "(none)" or empty.
+	pskUnset pskState = iota
+	// pskKnown: field 2 decoded as base64 to exactly 32 bytes — a real key.
+	pskKnown
+	// pskUnknown: field 2 is neither — value unusable, skip PSK judgments.
+	pskUnknown
+)
+
+// pskBytes is the raw length of a WireGuard preshared key (32 bytes).
+// `wg genpsk` output is base64(32 random bytes) — 44 characters.
+const pskBytes = 32
+
+// parsePskField parses a dump peer row's preshared-key field. The raw
+// token is returned ONLY for pskKnown (a real key, safe to compare);
+// for pskUnknown the token is deliberately dropped — callers log a
+// fixed, value-free message and must never echo the field.
+func parsePskField(field string) (string, pskState) {
+	f := strings.TrimSpace(field)
+	if f == "" || f == "(none)" {
+		return "", pskUnset
+	}
+	if raw, err := base64.StdEncoding.DecodeString(f); err == nil && len(raw) == pskBytes {
+		return f, pskKnown
+	}
+	return "", pskUnknown
+}
+
+// pskMatches compares the DB's desired PSK against the live one without
+// early-exit branching on the value (subtle.ConstantTimeCompare). Both
+// sides are fixed-length base64 strings (ConstantTimeCompare's length
+// check short-circuits safely: a length difference IS a difference).
+// The three states make the judgment explicit: an unknown live state is
+// never "no match" — it means "cannot judge", and the caller skips PSK
+// findings for that peer. A DB-side known PSK matches only an equal
+// live known PSK; a DB-side absent PSK matches only live "(none)".
+func pskMatches(wantPSK string, wantState pskState, gotPSK string, gotState pskState) bool {
+	if gotState == pskUnknown {
+		return true // caller skips the finding; keep this check side-effect free
+	}
+	if wantState != pskKnown {
+		return gotState == pskUnset
+	}
+	if gotState != pskKnown {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(wantPSK), []byte(gotPSK)) == 1
+}
+
+// livePeer is one peer exactly as the running interface reports it, from
+// `wg show <iface> dump` (8 tab-separated fields: public key, preshared
+// key, endpoint, allowed ips, handshake, rx, tx, persistent keepalive).
+type livePeer struct {
+	allowedIPs []string // canonical masked CIDRs
+	psk        string   // the PSK value when pskKnown, else "" — never logged
+	pskState   pskState // three-state parse of dump field 2
+	keepalive  string   // raw field: "off" or seconds
+}
+
+// String keeps key material out of any formatted output: a test failure
+// or log line that prints a livePeer (or a map of them) must never
+// surface the preshared key. The psk field prints as a state only.
+func (p livePeer) String() string {
+	return fmt.Sprintf("livePeer{allowedIPs:%v pskState:%d keepalive:%q}", p.allowedIPs, p.pskState, p.keepalive)
+}
+
+// GoString covers the %#v / %+v paths and testify's cmp.Diff, which
+// format with GoString rather than String when it exists. Without it, a
+// test that dumps a livePeer (or a map of them) on failure would print
+// the PSK into the test output.
+func (p livePeer) GoString() string { return p.String() }
+
+// liveInterface is the interface row of the dump (4 fields: private key,
+// public key, listen port, fwmark) plus its peers.
+type liveInterface struct {
+	privateKey string
+	listenPort string
+	peers      map[string]livePeer
+}
+
+// liveInterfaceFromDump runs one `wg show <iface> dump` and parses the
+// full picture — the interface key/port AND every peer (incl. PSK state)
+// — from a single consistent snapshot (two separate wg calls would read
+// different instants). Fails closed: any unparsable line is an error,
+// and callers must classify that as unknown, never clean.
+//
+// Key-safety rule: the interface row's private key and the peer PSKs are
+// secrets — error paths must NEVER quote the interface or peer rows (the
+// peerAllowedIPsFromDump parser once did exactly that; it stays fixed).
+func liveInterfaceFromDump(interfaceName string) (*liveInterface, error) {
+	out, err := execWgShowDump(interfaceName)
+	if err != nil {
+		return nil, fmt.Errorf("wg show %s dump: %w", interfaceName, err)
+	}
+	return parseWgDump(interfaceName, out)
+}
+
+// parseWgDump parses the raw dump text into a liveInterface. Pure: no
+// exec, no env — testable in isolation.
+func parseWgDump(interfaceName, out string) (*liveInterface, error) {
+	live := &liveInterface{peers: make(map[string]livePeer)}
+	for i, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		switch {
+		case len(fields) == 4:
+			// interface row: priv, pub, port, fwmark. Only the first is
+			// the live one; keep it, ignore any unexpected extra rows.
+			if live.privateKey == "" {
+				live.privateKey = strings.TrimSpace(fields[0])
+				live.listenPort = strings.TrimSpace(fields[2])
+			}
+		case len(fields) >= 8 && fields[0] == "public key":
+			// defensive: wireguard-tools prints no header rows, but one
+			// must never be parsed as a peer
+		case len(fields) >= 8:
+			psk, state := parsePskField(fields[1])
+			live.peers[fields[0]] = livePeer{
+				allowedIPs: canonicalAllowedIPs(splitAllowedIPs(fields[3])),
+				psk:        psk,
+				pskState:   state,
+				keepalive:  strings.TrimSpace(fields[7]),
+			}
+		default:
+			// the offending line may carry an interface private key or
+			// a peer PSK: never echo it, report position and shape only
+			return nil, fmt.Errorf("wg show %s dump: unexpected line %d (%d tab-separated fields)",
+				interfaceName, i, len(fields))
+		}
+	}
+	if live.privateKey == "" {
+		return nil, fmt.Errorf("wg show %s dump: no interface row", interfaceName)
+	}
+	return live, nil
+}
+
+// clearPsk removes the preshared keys of the given peers from a live
+// interface via `wg set <iface> peer <pub> preshared-key /dev/null` —
+// wg(8) documents an empty file as key removal. Called after syncconf,
+// which cannot do this itself: syncconf only sends attributes present in
+// the payload, so an omitted PresharedKey line leaves the old PSK live
+// (wireguard-tools setconf.c: absent = keep). One wg invocation per peer
+// keeps the argv readable and the failure attribution exact; the stale
+// list is normally empty or length 1. The PSK VALUE never appears in
+// argv (it would be visible in `ps`) — only the public key and the
+// /dev/null path do.
+func clearPsk(interfaceName string, publicKeys ...string) error {
+	for _, pub := range publicKeys {
+		if pub == "" {
+			continue
+		}
+		if stderr, err := execWgSet(interfaceName, "peer", pub, "preshared-key", "/dev/null"); err != nil {
+			// stderr is wg's own message. It cannot contain the PSK we
+			// cleared (the value is read from /dev/null, never passed on
+			// argv — wg(8) says exactly that), but wg's parser echoes
+			// offending config tokens, so scrubToolStderr keeps a
+			// malformed key line out of the logs.
+			return fmt.Errorf("clearing preshared key of peer: %v: %s", err, scrubToolStderr(stderr))
+		}
+	}
+	return nil
+}
+
+// stderrScrubbers redact anything that could be key material from the
+// stderr of a wg/wg-quick invocation before it is logged or returned.
+//
+// wireguard-tools' config parser echoes back the token it choked on. The
+// quoting is unusual — a BACKTICK that opens and an APOSTROPHE that
+// closes — so the real output looks like:
+//
+//	Line unrecognized: `PresharedKey=bad-value_x'
+//
+// (captured from wg v1.0.20250521). Our own generated keys are always
+// well-formed 32-byte base64, so this only matters for a tampered or
+// hand-edited DB row / conf file — but a DB row is exactly the drift
+// scenario this package already treats as hostile input, and a short or
+// hyphenated bad value is not base64-alphabet, so the length rule alone
+// would not catch it.
+//
+// Redaction is deliberately crude and value-agnostic: anything after a
+// backtick to end of line, base64-ish runs, and single-line quoted
+// tokens are replaced. No allowlist of "known good" secrets is needed,
+// so an unknown future message shape still gets covered, and every
+// pattern stays on one line so a multi-line dump is not blanked out —
+// the operator still needs the failure reason.
+var stderrScrubbers = []*regexp.Regexp{
+	regexp.MustCompile(`[A-Za-z0-9+/]{32,}={0,2}`), // base64-ish key material
+	regexp.MustCompile("`[^'\n]*'"),                // wg's `token' echo
+	regexp.MustCompile("`[^`\n]*`"),
+	regexp.MustCompile(`"[^"\n]*"`),
+	regexp.MustCompile(`'[^'\n]*'`),
+	regexp.MustCompile("(?m)`[^\n]*$"), // unterminated `token to end of line
+}
+
+// scrubToolStderr applies stderrScrubbers; see above.
+func scrubToolStderr(stderr string) string {
+	s := strings.TrimSpace(stderr)
+	for _, re := range stderrScrubbers {
+		s = re.ReplaceAllString(s, "[redacted]")
+	}
+	return s
 }
 
 // uncoveredCidrs returns the set of AllowedIPs CIDRs wg-quick would have
@@ -876,7 +1081,10 @@ func applyClientChanges(serverID int, force bool) (ApplyResult, error) {
 			return err
 		}
 
-		live, err := peerAllowedIPsFromDump(server.InterfaceName)
+		// One dump read, shared by both decisions below (routed-CIDR
+		// change detection AND the PSK clear pass): a second read would
+		// be a different instant and could double-count or miss a peer.
+		live, err := liveInterfaceFromDump(server.InterfaceName)
 		if err != nil {
 			log.Printf("Live sync for %s: peer read failed (%v); falling back to full restart", server.InterfaceName, err)
 			if rerr := restartServer(server); rerr != nil {
@@ -886,14 +1094,25 @@ func applyClientChanges(serverID int, force bool) (ApplyResult, error) {
 			return nil
 		}
 
+		// live allowed-ips per peer, in the raw-split form uncoveredCidrs
+		// expects (the parser canonicalizes; uncoveredCidrs masks itself).
+		liveIPs := make(map[string][]string, len(live.peers))
+		for pub, p := range live.peers {
+			liveIPs[pub] = p.allowedIPs
+		}
+
 		desired := make(map[string][]string, len(clients))
+		desiredPsk := make(map[string]string, len(clients)) // pubkey -> PSK value ("" = none wanted)
 		for _, c := range clients {
 			// same splitter as the live side, so both sets are built
 			// from bare CIDRs (peerAllowedIPs joins with ", ")
 			desired[c.PublicKey] = splitAllowedIPs(peerAllowedIPs(c))
+			if c.HasPresharedKey() {
+				desiredPsk[c.PublicKey] = *c.PresharedKey
+			}
 		}
 
-		if !sameCidrSet(uncoveredCidrs(server, live), uncoveredCidrs(server, desired)) {
+		if !sameCidrSet(uncoveredCidrs(server, liveIPs), uncoveredCidrs(server, desired)) {
 			log.Printf("Live sync for %s: routed (out-of-subnet) AllowedIPs changed; full restart required", server.InterfaceName)
 			if rerr := restartServer(server); rerr != nil {
 				return rerr
@@ -909,15 +1128,66 @@ func applyClientChanges(serverID int, force bool) (ApplyResult, error) {
 			// restart rather than leave the change unapplied, as the
 			// pre-1.6.0 auto-restart would have applied it.
 			log.Printf("Live sync for %s: syncconf failed (%v: %s); falling back to full restart",
-				server.InterfaceName, err, strings.TrimSpace(stderr))
+				server.InterfaceName, err, scrubToolStderr(stderr))
 			if rerr := restartServer(server); rerr != nil {
 				return fmt.Errorf("syncconf on %s failed (%s) and fallback restart failed: %w",
-					server.InterfaceName, strings.TrimSpace(stderr), rerr)
+					server.InterfaceName, scrubToolStderr(stderr), rerr)
 			}
 			result = ApplyRestarted // change is live via the bounce
 			return nil
 		}
 		result = ApplySynced
+
+		// PSK clear pass. `wg syncconf` only sends attributes present in
+		// the payload: dropping the PresharedKey line from a peer's block
+		// leaves the old PSK LIVE on the interface (wireguard-tools
+		// setconf.c: absent = keep; only peers missing from the payload
+		// are removed). So after syncing, every peer that is STILL in the
+		// payload (a live client) but whose DB row wants NO PSK (client's
+		// PSK just disabled) must be cleared explicitly:
+		// `wg set <iface> peer <pub> preshared-key /dev/null` (wg(8): an
+		// empty file removes the key). The PSK value never touches argv —
+		// only the public key does.
+		//
+		// The comparison is deliberately NOT "live PSK != desired PSK":
+		// `live` is the pre-syncconf snapshot, and syncconf has already
+		// written the new key by this point. A regenerate (live=old,
+		// DB=new) is handled by the payload itself, and clearing there
+		// would delete the key we just set. A deleted client is handled by
+		// syncconf removing the peer outright — issuing `wg set` for it
+		// would target a peer that no longer exists. So the only case left
+		// is "peer survives, key must go". Peers whose dump PSK field is
+		// pskUnknown (a value we cannot parse — should never happen with
+		// upstream wg) are left alone and logged value-free rather than
+		// acted on blindly; the drift detector will surface them.
+		surviving := make(map[string]bool, len(clients))
+		for _, c := range clients {
+			surviving[c.PublicKey] = true
+		}
+		// pskUnknown peers are included: clearing is idempotent, so an
+		// unreadable state that the DB says should be empty gets cleared.
+		stale := make([]string, 0, len(live.peers))
+		for pub, p := range live.peers {
+			if p.pskState != pskUnset && surviving[pub] && desiredPsk[pub] == "" {
+				stale = append(stale, pub)
+			}
+		}
+		if len(stale) > 0 {
+			if cerr := clearPsk(server.InterfaceName, stale...); cerr != nil {
+				// The conf is on disk and the peers are synced except for
+				// these stale PSKs; a full restart is the safe reconcile
+				// (wg-quick down/up rebuilds the peer set from the fresh
+				// conf, and starts clean without any PSK).
+				log.Printf("Live sync for %s: PSK clear failed (%v); falling back to full restart", server.InterfaceName, cerr)
+				if rerr := restartServer(server); rerr != nil {
+					return fmt.Errorf("PSK clear on %s failed (%v) and fallback restart failed: %w",
+						server.InterfaceName, cerr, rerr)
+				}
+				result = ApplyRestarted
+			} else {
+				log.Printf("Live sync for %s: cleared stale preshared key(s) on %d peer(s)", server.InterfaceName, len(stale))
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -1165,7 +1435,7 @@ func startServer(server domain.Server) error {
 
 	stderr, err := execWgQuick("up", fullConfigPath)
 	if err != nil {
-		return fmt.Errorf("failed to start server %s: %s", server.InterfaceName, stderr)
+		return fmt.Errorf("failed to start server %s: %s", server.InterfaceName, scrubToolStderr(stderr))
 	}
 
 	log.Printf("Server started: %s", server.InterfaceName)
