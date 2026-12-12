@@ -14,7 +14,32 @@
   <a href="#troubleshooting"><b>Troubleshooting</b></a>
 </p>
 
-<p align="center">WireGuard VPN management application for creating and managing VPN servers and clients.</p>
+<p align="center">WireGuard VPN management application for creating and managing VPN servers and clients. <br>Run multiple instances across environments against one shared database, with configuration drift detection and one-click key rotation.</p>
+
+<p align="center">
+  <img src="docs/images/clients-wg0.jpg" alt="nullGuard clients page: four WireGuard servers, live client status, handshake times and traffic" width="900">
+</p>
+
+## 📸 Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/server-active.jpg" alt="Server page with wg-work selected and Active status"><p align="center"><sub><b>Servers</b>: pick an interface, see live status, deploy &amp; start</sub></p></td>
+<td width="50%"><img src="docs/images/server-edit.jpg" alt="Expanded server edit form with keys and PostUp/PostDown"><p align="center"><sub><b>Server config</b>: auto-generated keys, ports, PostUp/PostDown, live edits</sub></p></td>
+</tr>
+<tr>
+<td><img src="docs/images/clients-psk.jpg" alt="Clients of wg-work with PSK badge, Redistribute config badge and handshake times"><p align="center"><sub><b>Clients</b>: preshared-key badges, full-tunnel peers, live handshake and traffic</sub></p></td>
+<td><img src="docs/images/qr-code.jpg" alt="QR code modal for the travel-phone client"><p align="center"><sub><b>QR codes</b>: scan into the WireGuard mobile app, PSK included</sub></p></td>
+</tr>
+<tr>
+<td><img src="docs/images/create-server.jpg" alt="Create server form with generated keypair and iptables PostUp template"><p align="center"><sub><b>Create server</b>: keys and iptables rules generated for you</sub></p></td>
+<td><img src="docs/images/admin-tokens.jpg" alt="Admin settings with API token creation and token table"><p align="center"><sub><b>Admin settings</b>: password management and API tokens with expiry</sub></p></td>
+</tr>
+<tr>
+<td><img src="docs/images/clients-dark.jpg" alt="Clients page in dark mode"><p align="center"><sub><b>Dark mode</b>: every page, one toggle</sub></p></td>
+<td><img src="docs/images/create-client-dark.jpg" alt="Create client form in dark mode"><p align="center"><sub><b>Create client</b>: IP, AllowedIPs, full tunnel, exposed LANs, DNS</sub></p></td>
+</tr>
+</table>
 
 ## Setup
 
