@@ -2,6 +2,16 @@
 
 All notable changes to nullGuard are documented here.
 
+## [1.6.7] - 2026-12-16
+
+Headline: polish — the PSK lock button now hovers like its neighbors, and the README has a screenshot gallery.
+
+### Fixed
+- **PSK lock button missed its hover color** on the clients page: every client action button (download, delete, QR, rotate, disable) gets a colored icon and border on hover, but the preshared-key button kept the neutral base styling — it was the only one without a hover rule. It now hovers purple, distinct from the existing gray/green/red/cyan/yellow set. Web UI styling only.
+
+### Changed
+- **README**: new screenshots section with a gallery of nine UI screenshots (servers, clients, QR codes, create forms, dark mode), and a rewritten intro covering multi-instance operation, config drift detection and one-click key rotation.
+
 ## [1.6.6] - 2026-12-10
 
 Headline: clients can get an optional preshared key and an optional MTU.

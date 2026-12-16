@@ -317,6 +317,11 @@ select.form-control,
     color: #ffc107;
 }
 
+.btn-client-psk:hover {
+    border-color: #6f42c1;
+    color: #6f42c1;
+}
+
 /* disabled client: peer removed from the server, downloads refused */
 .client-disabled-card {
     opacity: 0.65;
