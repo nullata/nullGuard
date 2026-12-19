@@ -4,7 +4,10 @@ All notable changes to nullGuard are documented here.
 
 ## [1.6.8] - 2026-12-19
 
-Headline: housekeeping — the bundled icon library no longer ships 37 MB of dead weight, and the server config section gets an edit icon.
+Headline: housekeeping — the bundled icon library no longer ships 37 MB of dead weight, the server config section gets an edit icon, and GitHub releases are now cut automatically.
+
+### Added
+- **Automatic GitHub releases** ([#48](../../issues/48)): when a VERSION change publishes a new Docker image, CI now also tags the commit and creates the GitHub release — body is that version's section of `docs/RELEASE-NOTES.md`, plus the image tags and a changelog compare link. Skipped on the weekly image rebuild, and a no-op if the release already exists, so re-runs are safe. If the notes have no section for the version, the job fails instead of publishing an empty release.
 
 ### Changed
 - **Slimmed the bundled Font Awesome package** ([#46](../../issues/46)): the app only uses the CSS webfont path (`css/all.min.css` + the four `webfonts/*.woff2` files), but the full package (~38 MB, 5,685 files) shipped alongside it — `js/`, `metadata/`, `scss/`, `sprites/`, `svgs/` and the unused css variants. Those are now deleted; the bundle is ~320 KB / 6 files. No visual or functional change.
