@@ -2,6 +2,13 @@
 
 All notable changes to nullGuard are documented here.
 
+## [1.6.9] - 2027-01-01
+
+Headline: one dark-mode fix — the preshared-key status on the client page is legible again.
+
+### Fixed
+- **Preshared-key status was dark-on-dark** ([#49](../../issues/49)): the `Off` / `Enabled` line and its padlock icon on the client edit page were nearly invisible in dark mode. The line uses Bootstrap's `form-control-plaintext`, which pins the light theme's body text colour (`#212529`); nullGuard's dark theme sets its own colour variables and never touches Bootstrap's, so this one element kept its light-theme colour on a dark panel. It now carries Bootstrap's `text-reset` class and inherits the theme text colour instead. Both states — open padlock `Off` and closed padlock `Enabled` — were affected, and both are fixed; verified in a browser at both themes (dark now resolves to the theme's light text, light mode is byte-identical to before). Web UI styling only — no icon, wording or layout change.
+
 ## [1.6.8] - 2026-12-19
 
 Headline: housekeeping — the bundled icon library no longer ships 37 MB of dead weight, the server config section gets an edit icon, and GitHub releases are now cut automatically.

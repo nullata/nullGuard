@@ -105,7 +105,10 @@
         </div>
         <div class="form-group">
             <label>Preshared Key{{template "tooltip" "Optional extra secret mixed into every handshake. The same key is in the server's [Peer] block and in this client's config, and both sides must match: a device whose config predates enabling, regenerating or disabling the PSK stops connecting within ~2-3 minutes until it imports the new config or QR code. Manage it with the lock button on the client card."}}</label>
-            <div class="form-control-plaintext">{{if .ClientHasPsk}}<i class="fas fa-lock me-1"></i>Enabled{{else}}<i class="fas fa-lock-open me-1"></i>Off{{end}}</div>
+            <!-- text-reset: Bootstrap's form-control-plaintext pins the light
+                 --bs-body-color, which is dark-on-dark under nullGuard's dark
+                 theme. Inherit the theme text color instead (#49). -->
+            <div class="form-control-plaintext text-reset">{{if .ClientHasPsk}}<i class="fas fa-lock me-1"></i>Enabled{{else}}<i class="fas fa-lock-open me-1"></i>Off{{end}}</div>
         </div>
         <button type="submit" class="btn btn-primary"><i class="fas fa-save me-2"></i>Save</button> <!-- clears the client object from the cookie -->
         <span class="wide-span"></span>
